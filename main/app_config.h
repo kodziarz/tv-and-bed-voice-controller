@@ -1,0 +1,310 @@
+/*
+ * app_config.h - ALL user-tunable values live here.
+ *
+ * Timings, limits, delays, pin numbers, voice-command IDs and audio prompt
+ * file names. Nothing else in the project should need editing for normal
+ * tuning.
+ */
+#pragma once
+
+#include "driver/gpio.h"
+
+/* =========================================================================
+ *  1. PINS  (see circuit-scheme.txt)
+ * ========================================================================= */
+/* SEN0539 voice module (I2C) */
+#define PIN_I2C_SDA GPIO_NUM_21
+#define PIN_I2C_SCL GPIO_NUM_22
+
+/* MOSFET modules -> solenoids (bed) */
+#define PIN_BED_UP GPIO_NUM_25    /* LR7843 #1 */
+#define PIN_BED_DOWN GPIO_NUM_27  /* LR7843 #2 */
+#define PIN_BACK_UP GPIO_NUM_14   /* LR7843 #3 */
+#define PIN_BACK_DOWN GPIO_NUM_13 /* LR7843 #4 */
+
+/* Infrared */
+#define PIN_IR_RX GPIO_NUM_16 /* TSOP4838 OUT */
+#define PIN_IR_TX GPIO_NUM_4  /* 2N2222A base (via 1k) */
+
+/* Push button (to GND, internal pull-up) */
+#define PIN_BUTTON GPIO_NUM_17
+
+/* Micro-SD (VSPI) */
+#define PIN_SD_CS GPIO_NUM_5
+#define PIN_SD_SCK GPIO_NUM_18
+#define PIN_SD_MISO GPIO_NUM_19
+#define PIN_SD_MOSI GPIO_NUM_23
+
+/* MAX98357A (I2S) */
+#define PIN_I2S_BCLK GPIO_NUM_26
+#define PIN_I2S_LRC GPIO_NUM_32
+#define PIN_I2S_DIN GPIO_NUM_33
+
+/* =========================================================================
+ *  2. VOICE STATE-MACHINE TIMEOUTS  (milliseconds)
+ * ========================================================================= */
+/* ENTERING_NUMBER: no digit at all after "Enter number" -> "Canceled" + sleep */
+#define TIMEOUT_NO_DIGIT_MS 5000
+/* ENTERING_NUMBER: silence after >= 1 digit -> "Do you confirm?" */
+#define TIMEOUT_DIGIT_SILENCE_MS 3500
+/* AWAITING_CONFIRMATION: silence after each "Do you confirm?" */
+#define TIMEOUT_CONFIRMATION_MS 4500
+/* How many times "Do you confirm?" is asked before giving up */
+#define CONFIRMATION_MAX_PROMPTS 2
+/* PROGRAMMING_IR: max wait for a remote button press per step */
+#define TIMEOUT_IR_LEARN_MS 13000
+
+/* Echo guard: SEN0539 results are discarded while a prompt plays and for
+ * this long afterwards. */
+#define ECHO_GUARD_MS 200
+
+/* How often the SEN0539 CMDID register is polled. */
+#define SEN0539_POLL_INTERVAL_MS 100
+
+/* =========================================================================
+ *  3. COMMAND LIMITS  (value range and max spoken digits)
+ * ========================================================================= */
+#define LIMIT_BED_MAX_DIGITS 2
+#define LIMIT_BED_MIN_S 1
+#define LIMIT_BED_MAX_S 20
+
+#define LIMIT_BACK_MAX_DIGITS 2
+#define LIMIT_BACK_MIN_S 1
+#define LIMIT_BACK_MAX_S 15
+
+#define LIMIT_CHANNEL_MAX_DIGITS 3
+#define LIMIT_CHANNEL_MIN 0
+#define LIMIT_CHANNEL_MAX 999
+
+#define LIMIT_VOLUME_MAX_DIGITS 2
+#define LIMIT_VOLUME_MIN_STEPS 1
+#define LIMIT_VOLUME_MAX_STEPS 25
+
+/* A spoken value of 0 cancels these commands (spec: bed / back / volume). */
+#define ZERO_CANCELS_BED 1
+#define ZERO_CANCELS_BACK 1
+#define ZERO_CANCELS_VOLUME 1
+
+/* =========================================================================
+ *  4. TV / IR TIMING
+ * ========================================================================= */
+/* Delay between consecutive VOL+/VOL- IR presses ("Increase volume by N") */
+#define VOLUME_STEP_DELAY_MS 300
+/* Delay between digits when sending a channel number ("Change channel to N") */
+#define CHANNEL_DIGIT_DELAY_MS 400
+
+/* Each IR press is sent as this many frames, separated by the gap below.
+ * 1 works for most TVs; some need 2-3. */
+#define IR_TX_FRAMES_PER_PRESS 1
+#define IR_TX_FRAME_GAP_MS 40
+
+#define IR_CARRIER_HZ 38000
+#define IR_CARRIER_DUTY 0.33f
+
+/* Matching tolerance used to recognise NEC / Samsung frames (percent). */
+#define IR_DECODE_TOLERANCE_PCT 30
+/* Captured frames with fewer mark/space pulses than this are treated as noise
+ * (also rejects NEC "repeat" frames). */
+#define IR_LEARN_MIN_PULSES 15
+
+/* =========================================================================
+ *  5. BED (SOLENOID) DRIVE
+ * ========================================================================= */
+/* Pause between stopping one direction and starting the opposite one. */
+#define BED_DIRECTION_DEAD_TIME_MS 300
+/* 1 = bed and back may move at the same time, 0 = starting one stops the other */
+#define BED_ALLOW_SIMULTANEOUS_AXES 1
+
+/* Optional solenoid hold-current reduction. The solenoid is pulled in at
+ * 100 % for BED_PULL_IN_MS, then held at BED_HOLD_DUTY_PERCENT.
+ * 100 = plain on/off (no PWM). */
+#define BED_HOLD_DUTY_PERCENT 100
+#define BED_PULL_IN_MS 300
+#define BED_PWM_FREQ_HZ 1000
+
+/* =========================================================================
+ *  6. PUSH BUTTON
+ * ========================================================================= */
+#define BUTTON_DEBOUNCE_MS 30
+/* Hold this long to start the self-test sequence (section 10). */
+#define BUTTON_LONG_PRESS_MS 3000
+/* Any press immediately stops the solenoids and pending IR sequences;
+ * a short press also cancels the active voice dialog. */
+
+/* =========================================================================
+ *  7. SEN0539 (DFRobot DF2301Q) VOICE MODULE
+ * ========================================================================= */
+#define SEN0539_I2C_ADDR 0x64
+#define SEN0539_I2C_FREQ_HZ 100000
+/* Max time for one I2C transfer (the IDF "software timeout"). */
+#define SEN0539_I2C_TIMEOUT_MS 200
+/* How long the module may hold SCL low (clock stretching) before the
+ * hardware gives up. ESP32 maximum is ~13000 us. */
+#define SEN0539_I2C_SCL_WAIT_US 10000
+/* At boot keep retrying this long - the module boots slower than the ESP32. */
+#define SEN0539_BOOT_WAIT_MS 8000
+/* While the module is offline, retry this often instead of every poll. */
+#define SEN0539_OFFLINE_RETRY_MS 1000
+/* 1 = also show the IDF I2C driver's own error lines (very noisy). */
+#define SEN0539_I2C_DRIVER_LOGS 0
+/* At boot, write the wake time and try read methods (STOP / repeated START /
+ * STOP + pause) at these clock speeds until one reads the value back. */
+#define SEN0539_AUTO_DETECT_READ_MODE 1
+#define SEN0539_CAL_SPEEDS_HZ {100000, 50000, 20000}
+#define SEN0539_CAL_WRITE_SETTLE_MS 100
+/* Log every non-zero value read from the command register, before any
+ * interpretation (shows whether the module reports anything at all). */
+#define SEN0539_LOG_RAW_IDS 1
+/* Print poll statistics (reads / errors / IDs) this often; 0 = off. */
+#define SEN0539_POLL_STATS_INTERVAL_MS 30000
+/* Warn if the voice poll loop has not run for this long (stuck task). */
+#define SEN0539_POLL_STALL_WARN_MS 10000
+
+/* Default wake window of the module (seconds). The software mirrors it to
+ * know when the module has gone back to sleep. */
+#define SEN0539_WAKE_TIME_S 15
+/* Write SEN0539_WAKE_TIME_S to the module at boot if it differs. */
+#define SEN0539_SET_WAKE_TIME_ON_BOOT 1
+
+/* The module has no "go to sleep" command. Forced sleep is emulated by
+ * shortening the wake time to SEN0539_FORCE_SLEEP_WAKE_S for
+ * SEN0539_FORCE_SLEEP_HOLD_MS and then restoring it. Independently of this,
+ * the software ignores everything but the wake word after a forced sleep.
+ * Set to 0 to disable the hardware trick. */
+#define SEN0539_FORCE_SLEEP_ENABLE 1
+#define SEN0539_FORCE_SLEEP_WAKE_S 1
+#define SEN0539_FORCE_SLEEP_HOLD_MS 1500
+
+/* Volume of the module's own speaker, in % (set at boot and after a
+ * reconnect; -1 = leave unchanged). Converted to the module's level range
+ * SEN0539_VOLUME_LEVEL_MIN..MAX (DFRobot library: 1..7), so 50 % -> 4. */
+#define SEN0539_VOLUME_PERCENT 30
+#define SEN0539_VOLUME_LEVEL_MIN 1
+#define SEN0539_VOLUME_LEVEL_MAX 7
+
+/* Mute the module's own speaker so it does not talk over the MAX98357A
+ * prompts (0 = leave as is, 1 = mute). */
+#define SEN0539_MUTE_BUILTIN_SPEAKER 0
+
+/* Connection monitoring: after this many failed reads in a row the module is
+ * reported OFFLINE; while offline the error is repeated every ..._LOG_INTERVAL. */
+#define SEN0539_OFFLINE_AFTER_ERRORS 5
+#define SEN0539_OFFLINE_LOG_INTERVAL_MS 10000
+
+/* After the wake window ran out naturally (not a forced sleep), accept a
+ * command that still arrives - proof the module is in fact awake. */
+#define ASLEEP_ACCEPT_CMDS_AFTER_TIMEOUT 1
+
+/* ---- Command IDs reported by the module --------------------------------
+ * Wake words: 1 = factory wake word, 2 = learned wake word.
+ * Learned command words get IDs 5..21 in the order they were learned -
+ * adjust these to match the order you used when teaching the module.
+ * The compiler reports an error if two commands share an ID. */
+#define SEN_ID_WAKE_DEFAULT 1
+#define SEN_ID_WAKE_LEARNED 2
+
+#define SEN_ID_CONFIRM 5         /*  1. "Confirm"                     */
+#define SEN_ID_CANCEL 6          /*  2. "Cancel"                      */
+#define SEN_ID_BED_UP 7          /*  3. "Bed up" <number>             */
+#define SEN_ID_BED_DOWN 8        /*  4. "Bed down" <number>           */
+#define SEN_ID_BACK_UP 9         /*  5. "Back up" <number>            */
+#define SEN_ID_BACK_DOWN 10      /*  6. "Back down" <number>          */
+#define SEN_ID_TURN_ON_TV 11     /*  7. "Turn on TV"                  */
+#define SEN_ID_CHANNEL_UP 12     /*  8. "Channel up"                  */
+#define SEN_ID_CHANNEL_DOWN 13   /*  9. "Channel down"                */
+#define SEN_ID_CHANGE_CHANNEL 14 /* 10. "Change channel to" <number>  */
+#define SEN_ID_VOLUME_UP_BY 15   /* 11. "Increase volume by" <number> */
+#define SEN_ID_VOLUME_DOWN_BY 16 /* 12. "Decrease volume by" <number> */
+#define SEN_ID_PROGRAM_REMOTE 17 /* 13. "Remote programming"          */
+
+/* Built-in digit commands "zero" .. "nine": 10 consecutive IDs starting here
+ * (this module reports them as 52..61). */
+#define SEN_ID_DIGIT_ZERO 52
+
+/* =========================================================================
+ *  8. AUDIO PROMPTS  (16-bit PCM WAV, mono or stereo, any sample rate)
+ * ========================================================================= */
+#define SD_MOUNT_POINT "/sdcard"
+#define SD_SPI_FREQ_KHZ 20000 /* lower (e.g. 10000) for long wires */
+
+/* Software volume of prompts, 0..100 % */
+#define AUDIO_VOLUME_PERCENT 30
+
+#define PROMPT_EXECUTING SD_MOUNT_POINT "/executing.wav"
+#define PROMPT_ENTER_NUMBER SD_MOUNT_POINT "/enter_number.wav"
+#define PROMPT_DO_YOU_CONFIRM SD_MOUNT_POINT "/do_you_confirm.wav"
+#define PROMPT_CANCELED SD_MOUNT_POINT "/canceled.wav"
+#define PROMPT_PROGRAMMING_TV SD_MOUNT_POINT "/programming_tv.wav"
+#define PROMPT_PROGRAMMING_DONE SD_MOUNT_POINT "/programming_done.wav"
+/* Played instead of "Executing" if a needed IR code has not been learned yet */
+#define PROMPT_NOT_PROGRAMMED SD_MOUNT_POINT "/not_programmed.wav"
+
+/* Wizard prompts, in wizard order: Power, CH+, CH-, 0..9, VOL+, VOL- */
+#define PROMPT_IR_BUTTONS {                   \
+    SD_MOUNT_POINT "/press_power.wav",        \
+    SD_MOUNT_POINT "/press_channel_up.wav",   \
+    SD_MOUNT_POINT "/press_channel_down.wav", \
+    SD_MOUNT_POINT "/press_0.wav",            \
+    SD_MOUNT_POINT "/press_1.wav",            \
+    SD_MOUNT_POINT "/press_2.wav",            \
+    SD_MOUNT_POINT "/press_3.wav",            \
+    SD_MOUNT_POINT "/press_4.wav",            \
+    SD_MOUNT_POINT "/press_5.wav",            \
+    SD_MOUNT_POINT "/press_6.wav",            \
+    SD_MOUNT_POINT "/press_7.wav",            \
+    SD_MOUNT_POINT "/press_8.wav",            \
+    SD_MOUNT_POINT "/press_9.wav",            \
+    SD_MOUNT_POINT "/press_volume_up.wav",    \
+    SD_MOUNT_POINT "/press_volume_down.wav",  \
+}
+
+/* Self-test announcements (played before / after each test). If a file is
+ * missing, a tone is played instead: announcement = one short tone,
+ * OK = two rising tones, warning = two equal tones, failed = one low tone. */
+#define PROMPT_TEST_SD_CARD SD_MOUNT_POINT "/test_sd_card.wav"
+#define PROMPT_TEST_VOICE_MODULE SD_MOUNT_POINT "/test_voice_module.wav"
+#define PROMPT_TEST_IR_LOOPBACK SD_MOUNT_POINT "/test_infrared.wav"
+#define PROMPT_TEST_IR_CODES SD_MOUNT_POINT "/test_ir_codes.wav"
+#define PROMPT_TEST_BED_OUTPUTS SD_MOUNT_POINT "/test_bed_outputs.wav"
+#define PROMPT_TEST_OK SD_MOUNT_POINT "/test_ok.wav"
+#define PROMPT_TEST_WARNING SD_MOUNT_POINT "/test_warning.wav"
+#define PROMPT_TEST_FAILED SD_MOUNT_POINT "/test_failed.wav"
+#define PROMPT_TEST_ALL_PASSED SD_MOUNT_POINT "/test_all_passed.wav"
+#define PROMPT_TEST_SOME_FAILED SD_MOUNT_POINT "/test_some_failed.wav"
+
+/* Short beep at boot to check amplifier + speaker (0 = off) */
+#define BOOT_BEEP_ENABLE 1
+#define BOOT_BEEP_HZ 1000
+#define BOOT_BEEP_MS 150
+
+/* =========================================================================
+ *  9. DIAGNOSTICS / CONSOLE
+ * ========================================================================= */
+/* Periodic one-line status in the console (0 = off) */
+#define STATUS_LOG_INTERVAL_MS 60000
+/* IR loopback test (at boot and in the self-test): the LED sends test frames
+ * that the receiver (mounted so it sees the LED) must capture correctly.
+ * Each pulse may differ by the tolerance (TSOP4838 itself shifts pulse
+ * edges by up to ~160 us). */
+#define IR_LOOPBACK_TEST_AT_BOOT 1
+#define IR_LOOPBACK_FRAMES 3
+#define IR_LOOPBACK_GAP_MS 60
+#define IR_LOOPBACK_TOLERANCE_US 250
+
+/* =========================================================================
+ * 10. SELF-TEST  (long button press)
+ * ========================================================================= */
+/* Speaker test: a three-note chime of pure sine tones. Level is the peak in %
+ * of full scale (also scaled by AUDIO_VOLUME_PERCENT); keep it <= 50 to stay
+ * far from clipping. */
+// #define SELFTEST_TONE_LEVEL_PCT 40
+#define SELFTEST_TONE_LEVEL_PCT 5
+#define SELFTEST_CHIME_NOTE_MS 350
+/* Solenoid test: energise each output briefly so it clicks once.
+ * WARNING: the bed may twitch. 0 = skip this test. */
+#define SELFTEST_PULSE_SOLENOIDS 1
+#define SELFTEST_SOLENOID_PULSE_MS 150
+#define SELFTEST_SOLENOID_GAP_MS 800
+
+/* After the 15th button: 0 = go to sleep, 1 = stay in LISTENING_COMMAND */
+#define WIZARD_DONE_STAY_LISTENING 0

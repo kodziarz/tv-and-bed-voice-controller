@@ -1,0 +1,5 @@
+# Name,   Type, SubType, Offset,  Size
+# NVS enlarged to 64 KB: learned IR codes (raw frames up to ~1 KB each)
+nvs,      data, nvs,     0x9000,  0x10000
+phy_init, data, phy,     0x19000, 0x1000
+factory,  app,  factory, 0x20000, 0x1E0000
