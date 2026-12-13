@@ -1,7 +1,11 @@
 # TV & bed voice controller (ESP32 + SEN0539)
 
 ESP-IDF (v5.3+, tested build with v5.5.1) implementation of `state-machine.txt`
-for the wiring in `circuit-scheme.txt`.
+for the wiring in [docs/circuit-scheme-B.txt](docs/circuit-scheme-B.txt).
+
+This is the `hw-b-dfplayer` branch: prompts are played by a **DFPlayer Mini**.
+The `main` branch is for the SD card reader + MAX98357A hardware. The two
+firmwares and their SD cards are not interchangeable.
 
 ```
 idf.py set-target esp32
@@ -21,7 +25,8 @@ button timing, SEN0539 command IDs and prompt file names.
 | `ir.c` | RMT IR learning (NEC, Samsung32, otherwise raw timings), NVS storage, 38 kHz transmit |
 | `tv_actions.c` | background IR sequences (volume steps, channel digits), abortable |
 | `bed.c` | 4 solenoid channels, timed auto-off, up/down interlock with dead time |
-| `audio.c` | WAV prompts from SD card to MAX98357A |
+| `audio.c` | DFPlayer Mini driver (UART commands, BUSY pin, error reports) |
+| `tools/make_sd_card.py` | converts the recordings into the files for the DFPlayer's SD card |
 | `button.c` | GPIO17 button |
 
 ## SEN0539 setup
@@ -35,16 +40,23 @@ or change `SEN_ID_*` in `app_config.h` to match your order:
 
 Digits use the built-in digit commands "zero".."nine" (IDs 52..61, set by `SEN_ID_DIGIT_ZERO`).
 
-## SD card prompts
+## DFPlayer SD card
 
-FAT32 card, 16-bit PCM WAV (mono or stereo, any sample rate), in the root:
+The player finds prompts by number (`/mp3/0001.mp3` ...). Create the files from
+the recordings (`executing.wav`, `press_0.wav`, ...) with ffmpeg installed:
 
-`executing.wav, enter_number.wav, do_you_confirm.wav, canceled.wav,
-programming_tv.wav, programming_done.wav, not_programmed.wav,
-press_power.wav, press_channel_up.wav, press_channel_down.wav,
-press_0.wav … press_9.wav, press_volume_up.wav, press_volume_down.wav`
+```
+python3 tools/make_sd_card.py ../nagrania/sdcard_audio sdcard
+```
 
-A missing file is logged and skipped; the logic keeps working.
+Copy the folder `sdcard/mp3` to the root of a FAT32 card (max. 32 GB) and put
+it into the DFPlayer. The script takes the numbers and names from the
+`PROMPT_*` list in `app_config.h`, so it stays in step with the firmware.
+Self-test announcements without a recording become tones; to have them spoken,
+add recordings with the names shown in the script's output and run it again.
+
+A prompt that cannot be played is logged and skipped; the logic keeps working.
+Set the volume with `AUDIO_VOLUME_PERCENT`.
 
 ## Button (GPIO17)
 
@@ -56,9 +68,9 @@ A missing file is logged and skipped; the logic keeps working.
 
 ## Self-test (hold the button 3 s)
 
-1. Speaker: three-note chime of pure sine tones (clean sound = amplifier and
-   speaker OK).
-2. SD card (re-mounts it if needed) + every prompt file.
+1. Speaker: three-note chime (clean sound = DFPlayer and speaker OK).
+2. DFPlayer: UART answer, number of files, then every prompt is started
+   silently to find missing files.
 3. Voice module: I2C register read.
 4. Infrared loopback: the LED sends 3 test frames (a pattern no TV reacts
    to) that the receiver must capture with the right pulse count and timing
@@ -69,21 +81,17 @@ A missing file is logged and skipped; the logic keeps working.
 
 Each test is announced on the speaker and in the console, followed by an
 OK / warning / failed sound, and a summary table is printed at the end.
-Announcement files on the SD card (tones are played if missing):
-`test_sd_card.wav, test_voice_module.wav, test_infrared.wav, test_ir_codes.wav,
-test_bed_outputs.wav, test_ok.wav, test_warning.wav, test_failed.wav,
-test_all_passed.wav, test_some_failed.wav`
 
 ## Console diagnostics
 
 At boot every peripheral is initialised and a **PERIPHERAL CHECK** summary is
-printed (voice module, SD card + each prompt file, amplifier test beep, IR
+printed (voice module, DFPlayer + number of files, test beep, IR
 LED -> receiver loopback test, stored IR codes, button). While
 running:
 
 * every recognised word ends with one `COMMAND` line listing the word, the
   state it arrived in and everything it caused, e.g.
-  `COMMAND: "Confirm" (id 5) in AWAITING_CONFIRMATION => play executing.wav;
+  `COMMAND: "Confirm" (id 5) in AWAITING_CONFIRMATION => play 0001_executing;
   bed up output ON for 12 s; state AWAITING_CONFIRMATION -> LISTENING_COMMAND`
 * every state change and timeout is logged with the current
   context (command, digits so far, time left);
@@ -91,9 +99,8 @@ running:
   received frame (accepted / rejected and why), the decoded code and the NVS
   save, and a table of all stored codes at the end;
 * the voice module's I2C link is monitored (`CONNECTION LOST` / `RESTORED`),
-  the SD card is checked before each prompt;
+  and the DFPlayer reports missing files and a removed card;
 * a one-line `STATUS` is printed every `STATUS_LOG_INTERVAL_MS`.
 
-The MAX98357A and the solenoid MOSFETs are output-only and cannot be
-detected electrically: use the boot beep / self-test chime and listen for the
-solenoid clicks. The IR LED is verified through the receiver (loopback).
+The speaker and the solenoid MOSFETs cannot be detected electrically: use the
+boot beep / self-test chime and listen for the solenoid clicks. The IR LED is verified through the receiver (loopback).

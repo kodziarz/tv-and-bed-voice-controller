@@ -10,7 +10,7 @@
 #include "driver/gpio.h"
 
 /* =========================================================================
- *  1. PINS  (see circuit-scheme.txt)
+ *  1. PINS  (see docs/circuit-scheme-B.txt)
  * ========================================================================= */
 /* SEN0539 voice module (I2C) */
 #define PIN_I2C_SDA GPIO_NUM_21
@@ -29,16 +29,10 @@
 /* Push button (to GND, internal pull-up) */
 #define PIN_BUTTON GPIO_NUM_17
 
-/* Micro-SD (VSPI) */
-#define PIN_SD_CS GPIO_NUM_5
-#define PIN_SD_SCK GPIO_NUM_18
-#define PIN_SD_MISO GPIO_NUM_19
-#define PIN_SD_MOSI GPIO_NUM_23
-
-/* MAX98357A (I2S) */
-#define PIN_I2S_BCLK GPIO_NUM_26
-#define PIN_I2S_LRC GPIO_NUM_32
-#define PIN_I2S_DIN GPIO_NUM_33
+/* DFPlayer Mini (UART) */
+#define PIN_DFPLAYER_TX GPIO_NUM_26   /* -> 1k -> DFPlayer RX (pin 2)          */
+#define PIN_DFPLAYER_RX GPIO_NUM_32   /* <- DFPlayer TX (pin 3), optional      */
+#define PIN_DFPLAYER_BUSY GPIO_NUM_33 /* <- DFPlayer BUSY (pin 16), LOW = playing */
 
 /* =========================================================================
  *  2. VOICE STATE-MACHINE TIMEOUTS  (milliseconds)
@@ -182,7 +176,7 @@
 #define SEN0539_VOLUME_LEVEL_MIN 1
 #define SEN0539_VOLUME_LEVEL_MAX 7
 
-/* Mute the module's own speaker so it does not talk over the MAX98357A
+/* Mute the module's own speaker so it does not talk over the DFPlayer
  * prompts (0 = leave as is, 1 = mute). */
 #define SEN0539_MUTE_BUILTIN_SPEAKER 0
 
@@ -222,60 +216,73 @@
 #define SEN_ID_DIGIT_ZERO 52
 
 /* =========================================================================
- *  8. AUDIO PROMPTS  (16-bit PCM WAV, mono or stereo, any sample rate)
+ *  8. AUDIO PROMPTS  (DFPlayer Mini)
  * ========================================================================= */
-#define SD_MOUNT_POINT "/sdcard"
-#define SD_SPI_FREQ_KHZ 20000 /* lower (e.g. 10000) for long wires */
-
-/* Software volume of prompts, 0..100 % */
+/* Volume of prompts, 0..100 % of the DFPlayer's range (0..30) */
 #define AUDIO_VOLUME_PERCENT 30
 
-#define PROMPT_EXECUTING SD_MOUNT_POINT "/executing.wav"
-#define PROMPT_ENTER_NUMBER SD_MOUNT_POINT "/enter_number.wav"
-#define PROMPT_DO_YOU_CONFIRM SD_MOUNT_POINT "/do_you_confirm.wav"
-#define PROMPT_CANCELED SD_MOUNT_POINT "/canceled.wav"
-#define PROMPT_PROGRAMMING_TV SD_MOUNT_POINT "/programming_tv.wav"
-#define PROMPT_PROGRAMMING_DONE SD_MOUNT_POINT "/programming_done.wav"
+/* After power-up / reset the player needs 1.5 - 3 s to read its card. */
+#define DFPLAYER_BOOT_WAIT_MS 4000
+/* Minimum pause between two commands. */
+#define DFPLAYER_CMD_GAP_MS 100
+/* Max wait for the answer to a query. */
+#define DFPLAYER_REPLY_TIMEOUT_MS 500
+/* Max time from the play command until BUSY goes LOW. */
+#define DFPLAYER_START_TIMEOUT_MS 1000
+/* BUSY must stay HIGH this long before a prompt counts as finished. */
+#define DFPLAYER_IDLE_STABLE_MS 80
+/* Longest allowed prompt; stopped afterwards. */
+#define DFPLAYER_MAX_PLAY_MS 15000
+
+/* Prompt = "NNNN_name": NNNN is the file number on the DFPlayer's SD card
+ * (/mp3/NNNN.mp3), the name is the recording it is made from and what the
+ * console shows. tools/make_sd_card.py reads this list to prepare the card. */
+#define PROMPT_EXECUTING "0001_executing"
+#define PROMPT_ENTER_NUMBER "0002_enter_number"
+#define PROMPT_DO_YOU_CONFIRM "0003_do_you_confirm"
+#define PROMPT_CANCELED "0004_canceled"
+#define PROMPT_PROGRAMMING_TV "0005_programming_tv"
+#define PROMPT_PROGRAMMING_DONE "0006_programming_done"
 /* Played instead of "Executing" if a needed IR code has not been learned yet */
-#define PROMPT_NOT_PROGRAMMED SD_MOUNT_POINT "/not_programmed.wav"
+#define PROMPT_NOT_PROGRAMMED "0007_not_programmed"
 
 /* Wizard prompts, in wizard order: Power, CH+, CH-, 0..9, VOL+, VOL- */
-#define PROMPT_IR_BUTTONS {                   \
-    SD_MOUNT_POINT "/press_power.wav",        \
-    SD_MOUNT_POINT "/press_channel_up.wav",   \
-    SD_MOUNT_POINT "/press_channel_down.wav", \
-    SD_MOUNT_POINT "/press_0.wav",            \
-    SD_MOUNT_POINT "/press_1.wav",            \
-    SD_MOUNT_POINT "/press_2.wav",            \
-    SD_MOUNT_POINT "/press_3.wav",            \
-    SD_MOUNT_POINT "/press_4.wav",            \
-    SD_MOUNT_POINT "/press_5.wav",            \
-    SD_MOUNT_POINT "/press_6.wav",            \
-    SD_MOUNT_POINT "/press_7.wav",            \
-    SD_MOUNT_POINT "/press_8.wav",            \
-    SD_MOUNT_POINT "/press_9.wav",            \
-    SD_MOUNT_POINT "/press_volume_up.wav",    \
-    SD_MOUNT_POINT "/press_volume_down.wav",  \
+#define PROMPT_IR_BUTTONS {        \
+    "0011_press_power",           \
+    "0012_press_channel_up",      \
+    "0013_press_channel_down",    \
+    "0014_press_0",               \
+    "0015_press_1",               \
+    "0016_press_2",               \
+    "0017_press_3",               \
+    "0018_press_4",               \
+    "0019_press_5",               \
+    "0020_press_6",               \
+    "0021_press_7",               \
+    "0022_press_8",               \
+    "0023_press_9",               \
+    "0024_press_volume_up",       \
+    "0025_press_volume_down",     \
 }
 
-/* Self-test announcements (played before / after each test). If a file is
- * missing, a tone is played instead: announcement = one short tone,
- * OK = two rising tones, warning = two equal tones, failed = one low tone. */
-#define PROMPT_TEST_SD_CARD SD_MOUNT_POINT "/test_sd_card.wav"
-#define PROMPT_TEST_VOICE_MODULE SD_MOUNT_POINT "/test_voice_module.wav"
-#define PROMPT_TEST_IR_LOOPBACK SD_MOUNT_POINT "/test_infrared.wav"
-#define PROMPT_TEST_IR_CODES SD_MOUNT_POINT "/test_ir_codes.wav"
-#define PROMPT_TEST_BED_OUTPUTS SD_MOUNT_POINT "/test_bed_outputs.wav"
-#define PROMPT_TEST_OK SD_MOUNT_POINT "/test_ok.wav"
-#define PROMPT_TEST_WARNING SD_MOUNT_POINT "/test_warning.wav"
-#define PROMPT_TEST_FAILED SD_MOUNT_POINT "/test_failed.wav"
-#define PROMPT_TEST_ALL_PASSED SD_MOUNT_POINT "/test_all_passed.wav"
-#define PROMPT_TEST_SOME_FAILED SD_MOUNT_POINT "/test_some_failed.wav"
+/* Self-test announcements (played before / after each test) */
+#define PROMPT_TEST_AUDIO_PLAYER "0031_test_audio_player"
+#define PROMPT_TEST_VOICE_MODULE "0032_test_voice_module"
+#define PROMPT_TEST_IR_LOOPBACK "0033_test_infrared"
+#define PROMPT_TEST_IR_CODES "0034_test_ir_codes"
+#define PROMPT_TEST_BED_OUTPUTS "0035_test_bed_outputs"
+#define PROMPT_TEST_OK "0036_test_ok"
+#define PROMPT_TEST_WARNING "0037_test_warning"
+#define PROMPT_TEST_FAILED "0038_test_failed"
+#define PROMPT_TEST_ALL_PASSED "0039_test_all_passed"
+#define PROMPT_TEST_SOME_FAILED "0040_test_some_failed"
 
-/* Short beep at boot to check amplifier + speaker (0 = off) */
+/* Test sounds (the DFPlayer can only play files, not generate tones) */
+#define PROMPT_BEEP "0041_beep"
+#define PROMPT_CHIME "0042_chime"
+
+/* Short beep at boot to check player + speaker (0 = off) */
 #define BOOT_BEEP_ENABLE 1
-#define BOOT_BEEP_HZ 1000
-#define BOOT_BEEP_MS 150
 
 /* =========================================================================
  *  9. DIAGNOSTICS / CONSOLE
@@ -294,12 +301,8 @@
 /* =========================================================================
  * 10. SELF-TEST  (long button press)
  * ========================================================================= */
-/* Speaker test: a three-note chime of pure sine tones. Level is the peak in %
- * of full scale (also scaled by AUDIO_VOLUME_PERCENT); keep it <= 50 to stay
- * far from clipping. */
-// #define SELFTEST_TONE_LEVEL_PCT 40
-#define SELFTEST_TONE_LEVEL_PCT 5
-#define SELFTEST_CHIME_NOTE_MS 350
+/* Try every prompt file silently (about 0.5 s each) and list missing ones. */
+#define SELFTEST_CHECK_ALL_PROMPTS 1
 /* Solenoid test: energise each output briefly so it clicks once.
  * WARNING: the bed may twitch. 0 = skip this test. */
 #define SELFTEST_PULSE_SOLENOIDS 1

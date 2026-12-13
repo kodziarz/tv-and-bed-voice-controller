@@ -25,60 +25,50 @@ static struct {
 } s_results[MAX_TESTS];
 static int s_count;
 static selftest_abort_fn s_abort;
+static bool s_aborted;
 
 static const char *const k_prompts[] = {
     PROMPT_EXECUTING, PROMPT_ENTER_NUMBER, PROMPT_DO_YOU_CONFIRM, PROMPT_CANCELED,
     PROMPT_PROGRAMMING_TV, PROMPT_PROGRAMMING_DONE, PROMPT_NOT_PROGRAMMED,
-    PROMPT_TEST_SD_CARD, PROMPT_TEST_VOICE_MODULE, PROMPT_TEST_IR_LOOPBACK, PROMPT_TEST_IR_CODES,
+    PROMPT_TEST_AUDIO_PLAYER, PROMPT_TEST_VOICE_MODULE, PROMPT_TEST_IR_LOOPBACK, PROMPT_TEST_IR_CODES,
     PROMPT_TEST_BED_OUTPUTS, PROMPT_TEST_OK, PROMPT_TEST_WARNING, PROMPT_TEST_FAILED,
-    PROMPT_TEST_ALL_PASSED, PROMPT_TEST_SOME_FAILED,
+    PROMPT_TEST_ALL_PASSED, PROMPT_TEST_SOME_FAILED, PROMPT_BEEP, PROMPT_CHIME,
 };
 static const char *const k_ir_prompts[] = PROMPT_IR_BUTTONS;
 
-void selftest_check_prompt_files(int *ok, int *total)
+#define PROMPT_COUNT (sizeof(k_prompts) / sizeof(k_prompts[0]) + sizeof(k_ir_prompts) / sizeof(k_ir_prompts[0]))
+
+int selftest_prompt_count(void)
 {
-    *ok = *total = 0;
-    if (!audio_sd_ok()) {
-        return;
+    return PROMPT_COUNT;
+}
+
+/* The button press is consumed when read, so remember it. */
+static bool aborted(void)
+{
+    if (!s_aborted && s_abort && s_abort()) {
+        s_aborted = true;
     }
-    ESP_LOGI(TAG, "checking prompt files:");
-    for (size_t i = 0; i < sizeof(k_prompts) / sizeof(k_prompts[0]); i++, (*total)++) {
-        *ok += audio_check_prompt(k_prompts[i]);
-    }
-    for (size_t i = 0; i < sizeof(k_ir_prompts) / sizeof(k_ir_prompts[0]); i++, (*total)++) {
-        *ok += audio_check_prompt(k_ir_prompts[i]);
-    }
+    return s_aborted;
 }
 
 /* ------------------------------------------------------- announcements -- */
 
-static void tones(const audio_tone_t *t, size_t n)
+static void announce(const char *prompt)
 {
-    audio_play_tones(t, n, SELFTEST_TONE_LEVEL_PCT);
-}
-
-/* Play a prompt; fall back to a tone pattern if it cannot be played. */
-static void announce(const char *path, const audio_tone_t *fallback, size_t n)
-{
-    if (!audio_play(path)) {
-        tones(fallback, n);
-    }
+    audio_play(prompt);
     vTaskDelay(pdMS_TO_TICKS(150));
 }
 
 static void announce_test(int no, const char *name, const char *prompt)
 {
-    static const audio_tone_t ping[] = { { 660, 120 } };
     ESP_LOGI(TAG, "---------------------------------------------------------");
     ESP_LOGI(TAG, "TEST %d: %s", no, name);
-    announce(prompt, ping, 1);
+    announce(prompt);
 }
 
 static void finish_test(const char *name, result_t res, const char *fmt, ...)
 {
-    static const audio_tone_t ok[] = { { 880, 120 }, { 0, 60 }, { 1320, 160 } };
-    static const audio_tone_t warn[] = { { 660, 150 }, { 0, 80 }, { 660, 150 } };
-    static const audio_tone_t fail[] = { { 300, 600 } };
 
     char detail[160];
     va_list ap;
@@ -95,15 +85,15 @@ static void finish_test(const char *name, result_t res, const char *fmt, ...)
     switch (res) {
     case RES_OK:
         ESP_LOGI(TAG, "RESULT %s: OK - %s", name, detail);
-        announce(PROMPT_TEST_OK, ok, 3);
+        announce(PROMPT_TEST_OK);
         break;
     case RES_WARN:
         ESP_LOGW(TAG, "RESULT %s: WARNING - %s", name, detail);
-        announce(PROMPT_TEST_WARNING, warn, 3);
+        announce(PROMPT_TEST_WARNING);
         break;
     case RES_FAIL:
         ESP_LOGE(TAG, "RESULT %s: FAILED - %s", name, detail);
-        announce(PROMPT_TEST_FAILED, fail, 1);
+        announce(PROMPT_TEST_FAILED);
         break;
     case RES_SKIP:
         ESP_LOGI(TAG, "RESULT %s: skipped - %s", name, detail);
@@ -111,49 +101,45 @@ static void finish_test(const char *name, result_t res, const char *fmt, ...)
     }
 }
 
-static bool aborted(void)
-{
-    return s_abort && s_abort();
-}
-
 /* --------------------------------------------------------------- tests -- */
 
 static void test_speaker(void)
 {
+    const char *name = "Speaker";
     ESP_LOGI(TAG, "---------------------------------------------------------");
-    ESP_LOGI(TAG, "TEST 1: speaker / amplifier MAX98357A - three-note chime (C5 E5 G5, sine, %d%% level)",
-             SELFTEST_TONE_LEVEL_PCT);
-    ESP_LOGI(TAG, "  listen: three clean rising notes; buzzing or crackling = wiring / gain / speaker problem");
-    const audio_tone_t chime[] = {
-        { 523, SELFTEST_CHIME_NOTE_MS }, { 0, 80 },
-        { 659, SELFTEST_CHIME_NOTE_MS }, { 0, 80 },
-        { 784, SELFTEST_CHIME_NOTE_MS * 2 },
-    };
-    tones(chime, sizeof(chime) / sizeof(chime[0]));
-    /* Output only: no electrical feedback is possible. */
-    if (s_count < MAX_TESTS) {
-        s_results[s_count].name = "Speaker";
-        s_results[s_count].res = RES_OK;
-        snprintf(s_results[s_count].detail, sizeof(s_results[0].detail), "chime played (check by ear)");
-        s_count++;
+    ESP_LOGI(TAG, "TEST 1: speaker - DFPlayer plays a three-note chime");
+    ESP_LOGI(TAG, "  listen: three clean rising notes; buzzing or crackling = power / wiring / speaker problem");
+    if (audio_play(PROMPT_CHIME)) {
+        finish_test(name, RES_OK, "chime played (check by ear)");
+    } else {
+        finish_test(name, RES_FAIL, "DFPlayer did not start playing (power, RX wiring, SD card, file %s)",
+                    PROMPT_CHIME);
     }
-    vTaskDelay(pdMS_TO_TICKS(400));
 }
 
-static void test_sd(void)
+static void test_audio_player(void)
 {
-    const char *name = "SD card";
-    announce_test(2, "SD card reader + prompt files", PROMPT_TEST_SD_CARD);
-    if (!audio_sd_check()) {
-        finish_test(name, RES_FAIL, "card not readable (inserted? FAT32? CS=GPIO%d)", PIN_SD_CS);
-        return;
+    const char *name = "DFPlayer";
+    announce_test(2, "DFPlayer Mini: UART, SD card, prompt files", PROMPT_TEST_AUDIO_PLAYER);
+    audio_status_t st = audio_player_check();
+
+    int ok = 0, checked = 0;
+#if SELFTEST_CHECK_ALL_PROMPTS
+    ESP_LOGI(TAG, "  checking %d prompt files silently:", (int)PROMPT_COUNT);
+    const size_t n = sizeof(k_prompts) / sizeof(k_prompts[0]);
+    for (size_t i = 0; i < PROMPT_COUNT && !aborted(); i++, checked++) {
+        ok += audio_check_prompt(i < n ? k_prompts[i] : k_ir_prompts[i - n]);
     }
-    int ok, total;
-    selftest_check_prompt_files(&ok, &total);
-    if (ok == total) {
-        finish_test(name, RES_OK, "card readable, %d/%d prompt files valid", ok, total);
+#endif
+    if (checked > 0 && ok == 0) {
+        finish_test(name, RES_FAIL, "no prompt can be played (5V, RX wiring, SD card inserted? /mp3 folder?)");
+    } else if (ok < checked) {
+        finish_test(name, RES_WARN, "%d/%d prompt files playable (see list above)", ok, checked);
+    } else if (!st.online) {
+        finish_test(name, RES_WARN, "%d/%d prompts playable, but no UART answer (TX pin 3 -> GPIO%d, optional)",
+                    ok, checked, PIN_DFPLAYER_RX);
     } else {
-        finish_test(name, RES_WARN, "card readable, only %d/%d prompt files valid", ok, total);
+        finish_test(name, RES_OK, "answers, %d files on the card, %d/%d prompts playable", st.files, ok, checked);
     }
 }
 
@@ -239,6 +225,7 @@ static void test_bed_outputs(void)
 int selftest_run(selftest_abort_fn should_abort)
 {
     s_abort = should_abort;
+    s_aborted = false;
     s_count = 0;
 
     ESP_LOGI(TAG, "#########################################################");
@@ -247,7 +234,7 @@ int selftest_run(selftest_abort_fn should_abort)
     ESP_LOGI(TAG, "#########################################################");
 
     void (*const steps[])(void) = {
-        test_speaker, test_sd, test_voice_module, test_ir_loopback,
+        test_speaker, test_audio_player, test_voice_module, test_ir_loopback,
         test_ir_codes, test_bed_outputs,
     };
     bool was_aborted = false;
@@ -282,12 +269,10 @@ int selftest_run(selftest_abort_fn should_abort)
     ESP_LOGI(TAG, "  %d failed, %d warning(s)", failed, warnings);
     ESP_LOGI(TAG, "=========================================================");
 
-    static const audio_tone_t all_ok[] = { { 523, 150 }, { 659, 150 }, { 784, 150 }, { 1047, 300 } };
-    static const audio_tone_t some_fail[] = { { 440, 250 }, { 0, 80 }, { 300, 500 } };
     if (failed == 0) {
-        announce(PROMPT_TEST_ALL_PASSED, all_ok, 4);
+        announce(PROMPT_TEST_ALL_PASSED);
     } else {
-        announce(PROMPT_TEST_SOME_FAILED, some_fail, 3);
+        announce(PROMPT_TEST_SOME_FAILED);
     }
     return failed;
 }

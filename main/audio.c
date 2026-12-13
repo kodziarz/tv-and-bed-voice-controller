@@ -1,363 +1,395 @@
+/*
+ * audio.c - DFPlayer Mini driver. See audio.h.
+ *
+ * Serial frame (9600 baud, both directions):
+ *   7E FF 06 CMD FEEDBACK PARAM_H PARAM_L CHECKSUM_H CHECKSUM_L EF
+ * The checksum is the negated 16-bit sum of the bytes FF..PARAM_L.
+ */
 #include "audio.h"
 
-#include <math.h>
-#include <stdio.h>
-#include <string.h>
+#include <stdint.h>
+#include <stdlib.h>
 
 #include "app_config.h"
-#include "driver/i2s_std.h"
-#include "driver/sdspi_host.h"
-#include "driver/spi_common.h"
+#include "driver/gpio.h"
+#include "driver/uart.h"
 #include "esp_log.h"
-#include "esp_vfs_fat.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "sdmmc_cmd.h"
+#include "freertos/task.h"
 
 static const char *TAG = "audio";
 
-#define I2S_DMA_DESC        6
-#define I2S_DMA_FRAMES      240
-#define IN_BUF_SAMPLES      1024
+#define PLAYER_UART         UART_NUM_2
+#define FRAME_LEN           10
+#define VOLUME_MAX          30
 
-static i2s_chan_handle_t s_tx;
-static SemaphoreHandle_t s_mutex;
-static bool s_sd_ok;
-static bool s_spi_ready;
-static sdmmc_card_t *s_card;
-static uint32_t s_rate;
-
-static int16_t s_in[IN_BUF_SAMPLES];
-static int16_t s_out[IN_BUF_SAMPLES * 2];     /* mono is expanded to stereo */
+/* Commands */
+#define CMD_SET_VOLUME      0x06
+#define CMD_SELECT_DEVICE   0x09        /* 2 = SD card                       */
+#define CMD_RESET           0x0C
+#define CMD_PLAY_MP3_FOLDER 0x12        /* plays /mp3/NNNN.mp3               */
+#define CMD_STOP            0x16
+#define CMD_QUERY_STATUS    0x42        /* low byte 1 = playing              */
+#define CMD_QUERY_VOLUME    0x43
+#define CMD_QUERY_FILES     0x48        /* number of files on the SD card    */
+/* Sent by the player on its own */
+#define EVT_CARD_INSERTED   0x3A
+#define EVT_CARD_REMOVED    0x3B
+#define EVT_TRACK_FINISHED  0x3D
+#define EVT_READY           0x3F        /* after power-up / reset            */
+#define EVT_ERROR           0x40
 
 typedef struct {
-    uint16_t channels;
-    uint32_t rate;
-    uint32_t data_size;
-} wav_info_t;
+    uint8_t cmd;
+    uint16_t param;
+} frame_t;
 
-static esp_err_t sd_mount(void)
+static SemaphoreHandle_t s_mutex;
+static bool s_online;
+static bool s_apply_volume;              /* player restarted: volume is lost */
+static int64_t s_last_tx_ms;
+static uint8_t s_rx[FRAME_LEN];
+static int s_rx_len;
+
+static int64_t now_ms(void)
 {
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.slot = SPI3_HOST;                    /* VSPI */
-    host.max_freq_khz = SD_SPI_FREQ_KHZ;
-
-    spi_bus_config_t bus = {
-        .mosi_io_num = PIN_SD_MOSI,
-        .miso_io_num = PIN_SD_MISO,
-        .sclk_io_num = PIN_SD_SCK,
-        .quadwp_io_num = -1,
-        .quadhd_io_num = -1,
-        .max_transfer_sz = 4000,
-    };
-    esp_err_t err;
-    if (!s_spi_ready) {
-        err = spi_bus_initialize(host.slot, &bus, SDSPI_DEFAULT_DMA);
-        if (err != ESP_OK) {
-            return err;
-        }
-        s_spi_ready = true;
-    }
-    sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot.gpio_cs = PIN_SD_CS;
-    slot.host_id = host.slot;
-
-    esp_vfs_fat_sdmmc_mount_config_t mount = {
-        .format_if_mount_failed = false,
-        .max_files = 2,
-        .allocation_unit_size = 16 * 1024,
-    };
-    err = esp_vfs_fat_sdspi_mount(SD_MOUNT_POINT, &host, &slot, &mount, &s_card);
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "SD card mounted at %s: \"%s\", %llu MB, %lu kHz",
-                 SD_MOUNT_POINT, s_card->cid.name,
-                 ((uint64_t)s_card->csd.capacity * s_card->csd.sector_size) / (1024 * 1024),
-                 (unsigned long)s_card->real_freq_khz);
-    }
-    return err;
+    return esp_timer_get_time() / 1000;
 }
 
-static esp_err_t i2s_setup(void)
+static bool is_busy(void)
 {
-    i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    cc.dma_desc_num = I2S_DMA_DESC;
-    cc.dma_frame_num = I2S_DMA_FRAMES;
-    esp_err_t err = i2s_new_channel(&cc, &s_tx, NULL);
-    if (err != ESP_OK) {
-        return err;
+    return gpio_get_level(PIN_DFPLAYER_BUSY) == 0;      /* LOW = playing */
+}
+
+static const char *error_text(uint16_t code)
+{
+    switch (code) {
+    case 1:  return "player busy or card not ready";
+    case 2:  return "player is sleeping";
+    case 3:  return "serial frame error";
+    case 4:  return "checksum error";
+    case 5:  return "file number out of range";
+    case 6:  return "file not found";
+    default: return "unknown error";
     }
-    s_rate = 16000;
-    i2s_std_config_t sc = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(16000),
-        /* Always stereo: mono files are duplicated in software, the
-         * MAX98357A outputs (L+R)/2. */
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
-        .gpio_cfg = {
-            .mclk = I2S_GPIO_UNUSED,
-            .bclk = PIN_I2S_BCLK,
-            .ws = PIN_I2S_LRC,
-            .dout = PIN_I2S_DIN,
-            .din = I2S_GPIO_UNUSED,
-        },
-    };
-    return i2s_channel_init_std_mode(s_tx, &sc);
+}
+
+/* -------------------------------------------------------------- frames -- */
+
+static uint16_t checksum(const uint8_t *f)
+{
+    uint16_t sum = 0;
+    for (int i = 1; i <= 6; i++) {
+        sum += f[i];
+    }
+    return (uint16_t)-sum;
+}
+
+static void send_cmd(uint8_t cmd, uint16_t param)
+{
+    /* The player drops commands that follow each other too quickly. */
+    int64_t wait = s_last_tx_ms + DFPLAYER_CMD_GAP_MS - now_ms();
+    if (wait > 0) {
+        vTaskDelay(pdMS_TO_TICKS(wait));
+    }
+    uint8_t f[FRAME_LEN] = { 0x7E, 0xFF, 0x06, cmd, 0x00, param >> 8, param & 0xFF, 0, 0, 0xEF };
+    uint16_t sum = checksum(f);
+    f[7] = sum >> 8;
+    f[8] = sum & 0xFF;
+    uart_write_bytes(PLAYER_UART, f, sizeof(f));
+    uart_wait_tx_done(PLAYER_UART, pdMS_TO_TICKS(100));
+    s_last_tx_ms = now_ms();
+}
+
+/* Bookkeeping common to every received frame. */
+static void note_frame(const frame_t *f)
+{
+    if (!s_online) {
+        s_online = true;
+        ESP_LOGI(TAG, "DFPlayer answers on the UART");
+    }
+    switch (f->cmd) {
+    case EVT_CARD_INSERTED:
+        ESP_LOGI(TAG, "DFPlayer: SD card inserted");
+        break;
+    case EVT_CARD_REMOVED:
+        ESP_LOGE(TAG, "DFPlayer: SD card REMOVED - no prompts");
+        break;
+    case EVT_READY:
+        ESP_LOGI(TAG, "DFPlayer started, SD card %s", (f->param & 0x02) ? "found" : "NOT FOUND");
+        s_apply_volume = true;
+        break;
+    case EVT_ERROR:
+        ESP_LOGW(TAG, "DFPlayer error %u: %s", f->param, error_text(f->param));
+        break;
+    default:
+        break;
+    }
+}
+
+/* Waits up to timeout_ms for one valid frame. */
+static bool read_frame(frame_t *out, int timeout_ms)
+{
+    const int64_t end = now_ms() + timeout_ms;
+    for (;;) {
+        int64_t left = end - now_ms();
+        uint8_t b;
+        if (uart_read_bytes(PLAYER_UART, &b, 1, left > 0 ? pdMS_TO_TICKS(left) : 0) != 1) {
+            return false;
+        }
+        if (s_rx_len == 0 && b != 0x7E) {
+            continue;                                   /* look for a start byte */
+        }
+        s_rx[s_rx_len++] = b;
+        if (s_rx_len == 2 && b != 0xFF) {
+            s_rx_len = 0;
+            continue;
+        }
+        if (s_rx_len < FRAME_LEN) {
+            continue;
+        }
+        s_rx_len = 0;
+        if (s_rx[9] != 0xEF || checksum(s_rx) != ((s_rx[7] << 8) | s_rx[8])) {
+            ESP_LOGW(TAG, "damaged frame from the DFPlayer ignored");
+            continue;
+        }
+        out->cmd = s_rx[3];
+        out->param = (s_rx[5] << 8) | s_rx[6];
+        note_frame(out);
+        return true;
+    }
+}
+
+/* Process everything that arrived since the last call. */
+static void drain(void)
+{
+    frame_t f;
+    while (read_frame(&f, 0)) {
+    }
+}
+
+/* Returns the answer to a query, or -1. */
+static int query(uint8_t cmd)
+{
+    drain();
+    send_cmd(cmd, 0);
+    const int64_t end = now_ms() + DFPLAYER_REPLY_TIMEOUT_MS;
+    frame_t f;
+    while (now_ms() < end && read_frame(&f, (int)(end - now_ms()))) {
+        if (f.cmd == cmd) {
+            return f.param;
+        }
+        if (f.cmd == EVT_ERROR) {
+            break;
+        }
+    }
+    return -1;
+}
+
+static void set_player_volume(void)
+{
+    send_cmd(CMD_SET_VOLUME, VOLUME_MAX * AUDIO_VOLUME_PERCENT / 100);
+    s_apply_volume = false;
+}
+
+/* ------------------------------------------------------------ playback -- */
+
+typedef enum { START_OK, START_OK_NO_BUSY, START_ALREADY_FINISHED, START_FAILED } start_t;
+
+static bool wait_idle(int timeout_ms)
+{
+    const int64_t end = now_ms() + timeout_ms;
+    while (is_busy()) {
+        if (now_ms() >= end) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return true;
+}
+
+static start_t start_prompt(const char *prompt)
+{
+    const int track = atoi(prompt);                     /* leading NNNN */
+
+    drain();
+    if (is_busy()) {
+        send_cmd(CMD_STOP, 0);
+        if (!wait_idle(500)) {
+            ESP_LOGE(TAG, "BUSY (GPIO%d) stays LOW although nothing should play - shorted to GND, or DFPlayer without power?",
+                     PIN_DFPLAYER_BUSY);
+            return START_FAILED;
+        }
+    }
+    send_cmd(CMD_PLAY_MP3_FOLDER, track);
+
+    const int64_t start = now_ms();
+    while (now_ms() - start < DFPLAYER_START_TIMEOUT_MS) {
+        if (is_busy()) {
+            return START_OK;
+        }
+        frame_t f;
+        if (!read_frame(&f, 10)) {
+            continue;
+        }
+        if (f.cmd == EVT_ERROR) {
+            return START_FAILED;
+        }
+        /* Directly after the command this can only be about the previous file. */
+        if (f.cmd == EVT_TRACK_FINISHED && now_ms() - start > 300) {
+            return START_ALREADY_FINISHED;
+        }
+    }
+    /* BUSY never went LOW: not playing, or the BUSY wire is missing. */
+    int status = query(CMD_QUERY_STATUS);
+    if (status >= 0 && (status & 0xFF) == 1) {
+        ESP_LOGW(TAG, "DFPlayer is playing but BUSY stays HIGH - check DFPlayer pin 16 -> GPIO%d",
+                 PIN_DFPLAYER_BUSY);
+        return START_OK_NO_BUSY;
+    }
+    return START_FAILED;
+}
+
+static void wait_finished(const char *prompt, bool use_busy)
+{
+    const int64_t start = now_ms();
+    int64_t idle_since = -1;
+    while (now_ms() - start < DFPLAYER_MAX_PLAY_MS) {
+        frame_t f;
+        bool got = read_frame(&f, 10);
+        if (!use_busy) {
+            if (got && (f.cmd == EVT_TRACK_FINISHED || f.cmd == EVT_ERROR)) {
+                return;
+            }
+            continue;
+        }
+        if (is_busy()) {
+            idle_since = -1;
+        } else if (idle_since < 0) {
+            idle_since = now_ms();
+        } else if (now_ms() - idle_since >= DFPLAYER_IDLE_STABLE_MS) {
+            return;
+        }
+    }
+    ESP_LOGW(TAG, "%s still playing after %d ms - stopped", prompt, DFPLAYER_MAX_PLAY_MS);
+    send_cmd(CMD_STOP, 0);
+}
+
+bool audio_play(const char *prompt)
+{
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    drain();
+    if (s_apply_volume) {
+        set_player_volume();
+    }
+    ESP_LOGI(TAG, "playing %s", prompt);
+    const int64_t t0 = now_ms();
+    start_t st = start_prompt(prompt);
+    if (st == START_FAILED) {
+        ESP_LOGE(TAG, "%s did NOT play - is /mp3/%.4s.mp3 on the DFPlayer's SD card?%s", prompt, prompt,
+                 s_online ? "" : " (the player has never answered: check its wiring and power)");
+    } else {
+        if (st != START_ALREADY_FINISHED) {
+            wait_finished(prompt, st == START_OK);
+        }
+        ESP_LOGI(TAG, "finished %s (%.1f s)", prompt, (now_ms() - t0) / 1000.0);
+    }
+    xSemaphoreGive(s_mutex);
+    return st != START_FAILED;
+}
+
+bool audio_check_prompt(const char *prompt)
+{
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    send_cmd(CMD_SET_VOLUME, 0);
+    bool ok = start_prompt(prompt) != START_FAILED;
+    send_cmd(CMD_STOP, 0);
+    wait_idle(500);
+    set_player_volume();
+    xSemaphoreGive(s_mutex);
+    if (ok) {
+        ESP_LOGI(TAG, "  ok       %s", prompt);
+    } else {
+        ESP_LOGW(TAG, "  MISSING  %s (/mp3/%.4s.mp3)", prompt, prompt);
+    }
+    return ok;
+}
+
+/* -------------------------------------------------------------- status -- */
+
+bool audio_player_online(void)
+{
+    return s_online;
+}
+
+audio_status_t audio_player_check(void)
+{
+    audio_status_t st = { .online = false, .files = -1, .volume = -1 };
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    drain();
+    set_player_volume();
+    st.volume = query(CMD_QUERY_VOLUME);
+    st.files = query(CMD_QUERY_FILES);
+    st.online = st.volume >= 0 || st.files >= 0;
+    s_online = st.online;
+    xSemaphoreGive(s_mutex);
+
+    if (st.online) {
+        ESP_LOGI(TAG, "DFPlayer: volume %d/%d, %d file(s) on its SD card (-1 = no answer)", st.volume,
+                 VOLUME_MAX, st.files);
+    } else {
+        ESP_LOGW(TAG, "DFPlayer does not answer. Check: 5V and GND, GPIO%d -> 1k -> RX (pin 2), "
+                 "TX (pin 3) -> GPIO%d", PIN_DFPLAYER_TX, PIN_DFPLAYER_RX);
+    }
+    return st;
 }
 
 esp_err_t audio_init(void)
 {
     s_mutex = xSemaphoreCreateMutex();
-    ESP_ERROR_CHECK(i2s_setup());
-
-    ESP_LOGI(TAG, "I2S ready: BCLK GPIO%d, LRC GPIO%d, DIN GPIO%d", PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DIN);
-
-    esp_err_t err = sd_mount();
-    s_sd_ok = (err == ESP_OK);
-    if (!s_sd_ok) {
-        ESP_LOGE(TAG, "SD card mount FAILED (%s) - prompts disabled. Check: card inserted, "
-                 "FAT32, CS=GPIO%d SCK=GPIO%d MISO=GPIO%d MOSI=GPIO%d, 3V3/GND",
-                 esp_err_to_name(err), PIN_SD_CS, PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI);
+    if (!s_mutex) {
+        return ESP_ERR_NO_MEM;
     }
-    return err;
-}
 
-static bool wav_parse(FILE *f, wav_info_t *wi)
-{
-    uint8_t hdr[12];
-    if (fread(hdr, 1, 12, f) != 12 || memcmp(hdr, "RIFF", 4) || memcmp(hdr + 8, "WAVE", 4)) {
-        return false;
+    const gpio_config_t busy = {
+        .pin_bit_mask = 1ULL << PIN_DFPLAYER_BUSY,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,               /* wire missing = "not playing" */
+    };
+    ESP_ERROR_CHECK(gpio_config(&busy));
+
+    const uart_config_t cfg = {
+        .baud_rate = 9600,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    ESP_ERROR_CHECK(uart_driver_install(PLAYER_UART, 512, 0, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_param_config(PLAYER_UART, &cfg));
+    /* Must be set explicitly: the UART2 default pins are the IR receiver
+     * and the button. */
+    ESP_ERROR_CHECK(uart_set_pin(PLAYER_UART, PIN_DFPLAYER_TX, PIN_DFPLAYER_RX, UART_PIN_NO_CHANGE,
+                                 UART_PIN_NO_CHANGE));
+    ESP_LOGI(TAG, "DFPlayer UART ready: TX GPIO%d, RX GPIO%d, BUSY GPIO%d", PIN_DFPLAYER_TX,
+             PIN_DFPLAYER_RX, PIN_DFPLAYER_BUSY);
+
+    /* Known state also when only the ESP32 was restarted. */
+    uart_flush_input(PLAYER_UART);
+    send_cmd(CMD_RESET, 0);
+    const int64_t end = now_ms() + DFPLAYER_BOOT_WAIT_MS;
+    frame_t f;
+    bool ready = false;
+    while (!ready && now_ms() < end) {
+        ready = read_frame(&f, 100) && f.cmd == EVT_READY;
     }
-    bool have_fmt = false;
-    for (;;) {
-        uint8_t ch[8];
-        if (fread(ch, 1, 8, f) != 8) {
-            return false;
-        }
-        uint32_t size;
-        memcpy(&size, ch + 4, 4);
-        if (!memcmp(ch, "fmt ", 4)) {
-            uint8_t fmt[16];
-            if (size < 16 || fread(fmt, 1, 16, f) != 16) {
-                return false;
-            }
-            uint16_t format, bits;
-            memcpy(&format, fmt, 2);
-            memcpy(&wi->channels, fmt + 2, 2);
-            memcpy(&wi->rate, fmt + 4, 4);
-            memcpy(&bits, fmt + 14, 2);
-            if ((format != 1 && format != 0xFFFE) || bits != 16 ||
-                wi->channels < 1 || wi->channels > 2) {
-                ESP_LOGE(TAG, "unsupported WAV (format %u, %u bit, %u ch) - need 16-bit PCM",
-                         format, bits, wi->channels);
-                return false;
-            }
-            have_fmt = true;
-            size -= 16;
-        } else if (!memcmp(ch, "data", 4)) {
-            wi->data_size = size;
-            return have_fmt;
-        }
-        if (fseek(f, size + (size & 1), SEEK_CUR) != 0) {
-            return false;
-        }
+    if (!ready) {
+        ESP_LOGW(TAG, "no start-up message from the DFPlayer within %d ms", DFPLAYER_BOOT_WAIT_MS);
     }
-}
-
-static void write_silence(size_t bytes)
-{
-    memset(s_out, 0, sizeof(s_out));
-    while (bytes > 0) {
-        size_t n = bytes < sizeof(s_out) ? bytes : sizeof(s_out);
-        size_t written;
-        i2s_channel_write(s_tx, s_out, n, &written, portMAX_DELAY);
-        bytes -= n;
-    }
-}
-
-static inline int16_t scale(int16_t v)
-{
-    return (int16_t)((int32_t)v * AUDIO_VOLUME_PERCENT / 100);
-}
-
-bool audio_sd_ok(void)
-{
-    return s_sd_ok;
-}
-
-/* Is the card still answering? Logs changes. */
-static bool sd_alive(void)
-{
-    static bool last_ok = true;
-    bool ok = sdmmc_get_status(s_card) == ESP_OK;
-    if (!ok && last_ok) {
-        ESP_LOGE(TAG, "SD card NOT RESPONDING (removed or connection lost) - prompts silent");
-    } else if (ok && !last_ok) {
-        ESP_LOGW(TAG, "SD card responding again");
-    }
-    last_ok = ok;
-    return ok;
-}
-
-bool audio_check_prompt(const char *path)
-{
-    if (!s_sd_ok) {
-        return false;
-    }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        ESP_LOGW(TAG, "  MISSING  %s", path);
-        return false;
-    }
-    wav_info_t wi = {0};
-    bool ok = wav_parse(f, &wi);
-    fclose(f);
-    if (ok) {
-        ESP_LOGI(TAG, "  ok       %s (%lu Hz, %s, %.1f s)", path, (unsigned long)wi.rate,
-                 wi.channels == 1 ? "mono" : "stereo",
-                 (double)wi.data_size / (wi.rate * wi.channels * 2));
-    } else {
-        ESP_LOGE(TAG, "  INVALID  %s (needs 16-bit PCM WAV)", path);
-    }
-    return ok;
-}
-
-#define TONE_RATE       16000
-#define TONE_FADE_MS    15          /* fade in/out: no clicks */
-
-void audio_play_tones(const audio_tone_t *tones, size_t count, int level_pct)
-{
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    if (s_rate != TONE_RATE) {
-        i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(TONE_RATE);
-        i2s_channel_reconfig_std_clock(s_tx, &clk);
-        s_rate = TONE_RATE;
-    }
-    i2s_channel_enable(s_tx);
-    write_silence(I2S_DMA_FRAMES * 4);              /* settle amplifier */
-
-    /* Peak well below full scale: a pure sine stays clean on the
-     * MAX98357A + 1 W speaker. */
-    const float amp = 32767.0f * level_pct / 100.0f * AUDIO_VOLUME_PERCENT / 100.0f;
-    const int fade = TONE_RATE * TONE_FADE_MS / 1000;
-
-    for (size_t t = 0; t < count; t++) {
-        const int total = TONE_RATE * tones[t].ms / 1000;
-        const float step = 2.0f * (float)M_PI * tones[t].freq_hz / TONE_RATE;
-        float phase = 0;
-        int done = 0;
-        while (done < total) {
-            int frames = total - done < IN_BUF_SAMPLES ? total - done : IN_BUF_SAMPLES;
-            for (int i = 0; i < frames; i++) {
-                int n = done + i;
-                float env = 1.0f;
-                if (n < fade) {
-                    env = (float)n / fade;
-                } else if (n > total - fade) {
-                    env = (float)(total - n) / fade;
-                }
-                int16_t v = tones[t].freq_hz > 0 ? (int16_t)(amp * env * sinf(phase)) : 0;
-                phase += step;
-                if (phase > 2.0f * (float)M_PI) {
-                    phase -= 2.0f * (float)M_PI;
-                }
-                s_out[2 * i] = s_out[2 * i + 1] = v;
-            }
-            size_t written;
-            i2s_channel_write(s_tx, s_out, frames * 4, &written, portMAX_DELAY);
-            done += frames;
-        }
-    }
-    write_silence(I2S_DMA_DESC * I2S_DMA_FRAMES * 4);
-    i2s_channel_disable(s_tx);
-    xSemaphoreGive(s_mutex);
-}
-
-void audio_beep(int freq_hz, int ms)
-{
-    audio_tone_t t = { freq_hz, ms };
-    audio_play_tones(&t, 1, 40);
-}
-
-bool audio_sd_check(void)
-{
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    bool ok = false;
-    if (s_sd_ok && sdmmc_get_status(s_card) == ESP_OK) {
-        ok = true;
-    } else {
-        if (s_sd_ok) {
-            ESP_LOGW(TAG, "SD card not responding - re-mounting");
-            esp_vfs_fat_sdcard_unmount(SD_MOUNT_POINT, s_card);
-            s_sd_ok = false;
-        } else {
-            ESP_LOGI(TAG, "SD card not mounted - trying to mount");
-        }
-        esp_err_t err = sd_mount();
-        s_sd_ok = ok = (err == ESP_OK);
-        if (!ok) {
-            ESP_LOGE(TAG, "SD card mount failed: %s", esp_err_to_name(err));
-        }
-    }
-    xSemaphoreGive(s_mutex);
-    return ok;
-}
-
-bool audio_play(const char *path)
-{
-    if (!s_sd_ok) {
-        ESP_LOGW(TAG, "(no SD card) cannot play %s", path);
-        return false;
-    }
-    if (!sd_alive()) {
-        return false;
-    }
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-
-    bool ok = false;
-    FILE *f = fopen(path, "rb");
-    wav_info_t wi = {0};
-    if (!f) {
-        ESP_LOGW(TAG, "prompt file missing: %s", path);
-    } else if (!wav_parse(f, &wi)) {
-        ESP_LOGE(TAG, "bad WAV file %s", path);
-    } else {
-        ESP_LOGI(TAG, "playing %s (%.1f s)", path,
-                 (double)wi.data_size / (wi.rate * wi.channels * 2));
-        if (wi.rate != s_rate) {
-            i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(wi.rate);
-            i2s_channel_reconfig_std_clock(s_tx, &clk);
-            s_rate = wi.rate;
-        }
-        i2s_channel_enable(s_tx);
-
-        const size_t frame_bytes = wi.channels * sizeof(int16_t);
-        uint32_t remaining = wi.data_size;
-        while (remaining >= frame_bytes) {
-            size_t want = remaining < sizeof(s_in) ? remaining : sizeof(s_in);
-            want -= want % frame_bytes;
-            size_t got = fread(s_in, 1, want, f);
-            got -= got % frame_bytes;
-            if (got == 0) {
-                break;
-            }
-            size_t frames = got / frame_bytes;
-            for (size_t i = 0; i < frames; i++) {
-                int16_t l = s_in[i * wi.channels];
-                int16_t r = wi.channels == 2 ? s_in[i * 2 + 1] : l;
-                s_out[2 * i] = scale(l);
-                s_out[2 * i + 1] = scale(r);
-            }
-            size_t written;
-            i2s_channel_write(s_tx, s_out, frames * 4, &written, portMAX_DELAY);
-            remaining -= got;
-        }
-        /* Push the tail of the prompt out of the DMA buffers. */
-        write_silence(I2S_DMA_DESC * I2S_DMA_FRAMES * 4);
-        i2s_channel_disable(s_tx);
-        ok = true;
-    }
-    if (f) {
-        fclose(f);
-    }
-    xSemaphoreGive(s_mutex);
-    return ok;
+    send_cmd(CMD_SELECT_DEVICE, 2);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    return ready ? ESP_OK : ESP_ERR_TIMEOUT;
 }

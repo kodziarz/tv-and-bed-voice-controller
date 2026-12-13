@@ -141,11 +141,7 @@ static void act(const char *fmt, ...)
     }
 }
 
-static const char *file_name(const char *path)
-{
-    const char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
+
 
 /* ------------------------------------------------------------ helpers -- */
 
@@ -215,13 +211,13 @@ static void set_state(sm_state_t st)
 }
 
 /* Play a prompt, then apply the echo guard. */
-static void say(const char *path)
+static void say(const char *prompt)
 {
-    ESP_LOGD(TAG, "prompt %s (voice input ignored while playing)", path);
-    s_busy = path;
-    bool ok = audio_play(path);
+    ESP_LOGD(TAG, "prompt %s (voice input ignored while playing)", prompt);
+    s_busy = prompt;
+    bool ok = audio_play(prompt);
     s_busy = "echo guard";
-    act("play %s%s", file_name(path), ok ? "" : " (FAILED)");
+    act("play %s%s", prompt, ok ? "" : " (FAILED)");
     vTaskDelay(pdMS_TO_TICKS(ECHO_GUARD_MS));
     sen0539_flush();
     s_busy = "idle";
@@ -731,9 +727,9 @@ static void handle_timeouts(void)
 static void log_status(void)
 {
     int m = bed_active_mask();
-    ESP_LOGI(TAG, "STATUS: %s | voice module %s | SD %s | bed outputs ON: %s%s%s%s%s",
+    ESP_LOGI(TAG, "STATUS: %s | voice module %s | DFPlayer %s | bed outputs ON: %s%s%s%s%s",
              k_state_names[s.state], sen0539_is_online() ? "online" : "OFFLINE",
-             audio_sd_ok() ? "ok" : "missing", m ? "" : "none",
+             audio_player_online() ? "online" : "no answer", m ? "" : "none",
              m & 1 ? "bed-up " : "", m & 2 ? "bed-down " : "", m & 4 ? "back-up " : "",
              m & 8 ? "back-down" : "");
     if (s.state != ST_ASLEEP) {

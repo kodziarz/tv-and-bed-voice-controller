@@ -1,37 +1,34 @@
 /*
- * audio.h - voice prompts: 16-bit PCM WAV files from the micro-SD card,
- * played through the MAX98357A (I2S). Playback is blocking.
+ * audio.h - voice prompts played by a DFPlayer Mini (UART control, its own
+ * micro-SD card and amplifier, BUSY pin). Playback is blocking.
+ *
+ * A prompt is a string "NNNN_name": NNNN is the file number on the card
+ * (/mp3/NNNN.mp3), the name is only used in the console. See app_config.h.
  */
 #pragma once
 
 #include <stdbool.h>
-#include <stddef.h>
 #include "esp_err.h"
 
-/* Mounts the SD card and sets up I2S. On SD failure the system still runs,
- * just without prompts. */
+/* Sets up the UART and BUSY pin, resets the player and sets the volume.
+ * On failure the system still runs, just without prompts. */
 esp_err_t audio_init(void);
 
-bool audio_sd_ok(void);
-
-/* Checks that the prompt exists and is a playable WAV; logs the result. */
-bool audio_check_prompt(const char *path);
+/* True once the player has answered on its UART. The answer line
+ * (DFPlayer TX) is optional, so false does not mean it cannot play. */
+bool audio_player_online(void);
 
 typedef struct {
-    int freq_hz;      /* 0 = pause */
-    int ms;
-} audio_tone_t;
+    bool online;      /* player answered on the UART        */
+    int files;        /* files on its card, -1 = unknown     */
+    int volume;       /* 0..30 as reported, -1 = unknown     */
+} audio_status_t;
 
-/* Clean sine tones with fade in/out; level_pct = peak level in % of full
- * scale (further scaled by AUDIO_VOLUME_PERCENT). Blocking. */
-void audio_play_tones(const audio_tone_t *tones, size_t count, int level_pct);
+/* Queries the player and logs the result; re-applies the volume. */
+audio_status_t audio_player_check(void);
 
-/* Single short sine beep. */
-void audio_beep(int freq_hz, int ms);
+/* Checks silently (volume 0) that the player can start this prompt. */
+bool audio_check_prompt(const char *prompt);
 
-/* Verifies the SD card answers; re-mounts it if it was removed / not
- * mounted at boot. */
-bool audio_sd_check(void);
-
-/* Plays the file to the end. Returns false if it could not be played. */
-bool audio_play(const char *path);
+/* Plays the prompt to the end. Returns false if it did not start. */
+bool audio_play(const char *prompt);

@@ -52,13 +52,13 @@ void app_main(void)
     }
     tv_actions_init();
 
-    /* --- SD card + amplifier --- */
+    /* --- DFPlayer Mini (prompts + speaker) --- */
     audio_init();
-    int prompts_ok = 0, prompts_total = 0;
-    selftest_check_prompt_files(&prompts_ok, &prompts_total);
+    audio_status_t player = audio_player_check();
+    bool beep_ok = false;
 #if BOOT_BEEP_ENABLE
-    ESP_LOGI(TAG, "playing test beep (%d Hz, %d ms) - you should hear it", BOOT_BEEP_HZ, BOOT_BEEP_MS);
-    audio_beep(BOOT_BEEP_HZ, BOOT_BEEP_MS);
+    ESP_LOGI(TAG, "playing test beep - you should hear it");
+    beep_ok = audio_play(PROMPT_BEEP);
 #endif
 
     /* --- Voice module --- */
@@ -78,19 +78,29 @@ void app_main(void)
         ESP_LOGE(TAG, "Voice module SEN0539 (I2C 0x%02X)  : NOT RESPONDING (will keep retrying)",
                  SEN0539_I2C_ADDR);
     }
-    if (audio_sd_ok()) {
-        ESP_LOGI(TAG, "SD card reader                   : OK");
-        if (prompts_ok == prompts_total) {
-            ESP_LOGI(TAG, "Prompt files                     : %d/%d OK", prompts_ok, prompts_total);
-        } else {
-            ESP_LOGW(TAG, "Prompt files                     : %d/%d OK (see list above)", prompts_ok,
-                     prompts_total);
-        }
+    if (player.online) {
+        ESP_LOGI(TAG, "DFPlayer Mini (UART GPIO%d/%d)    : OK, volume %d/30", PIN_DFPLAYER_TX, PIN_DFPLAYER_RX,
+                 player.volume);
+    } else if (beep_ok) {
+        ESP_LOGW(TAG, "DFPlayer Mini (UART GPIO%d/%d)    : plays, but does not answer (TX wire is optional)",
+                 PIN_DFPLAYER_TX, PIN_DFPLAYER_RX);
     } else {
-        ESP_LOGE(TAG, "SD card reader                   : FAIL - no voice prompts");
+        ESP_LOGE(TAG, "DFPlayer Mini (UART GPIO%d/%d)    : NOT RESPONDING - no voice prompts", PIN_DFPLAYER_TX,
+                 PIN_DFPLAYER_RX);
     }
-    ESP_LOGI(TAG, "Amplifier MAX98357A (I2S)        : driver %s; cannot be detected - %s",
-             "OK", BOOT_BEEP_ENABLE ? "did you hear the beep?" : "enable BOOT_BEEP_ENABLE to test");
+    if (player.files >= selftest_prompt_count()) {
+        ESP_LOGI(TAG, "Files on the DFPlayer's SD card  : %d (%d needed)", player.files, selftest_prompt_count());
+    } else {
+        ESP_LOGW(TAG, "Files on the DFPlayer's SD card  : %d (%d needed; -1 = unknown) - run the self-test for a list",
+                 player.files, selftest_prompt_count());
+    }
+#if BOOT_BEEP_ENABLE
+    if (beep_ok) {
+        ESP_LOGI(TAG, "Speaker                          : beep played - did you hear it?");
+    } else {
+        ESP_LOGE(TAG, "Speaker                          : beep NOT played (see audio lines above)");
+    }
+#endif
 #if IR_LOOPBACK_TEST_AT_BOOT
     if (loopback) {
         ESP_LOGI(TAG, "IR LED GPIO%d -> receiver GPIO%d    : OK (%d/%d test frames correct)",

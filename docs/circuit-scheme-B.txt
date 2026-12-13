@@ -1,0 +1,62 @@
+ESP32 38-PIN WIRING & PINOUT CONFIGURATION
+=========================================
+
+0. EXTERNAL 5V POWER SUPPLY (USB Backfeed Protection)
+* Schottky diode prevents 5V PSU current from flowing back into computer USB port
+- 5V PSU (+)      -> Schottky Diode (1N5819 or SS34) Anode
+- Diode Cathode   -> Shared 5V_SYS Rail (feeds ESP32 VIN, DFPlayer Mini VCC, IR LED)
+- 5V PSU (-)      -> Shared Common GND (ESP32 GND, 12V PSU GND, all modules)
+
+1. VOICE RECOGNITION MODULE (DFRobot SEN0539-EN - I2C Mode)
+* Switch on SEN0539 must be set to I2C
+- ESP32 3V3      -> SEN0539 + (VCC)
+- ESP32 GND      -> SEN0539 - (GND)
+- ESP32 GPIO 21  -> SEN0539 D/T (SDA)
+- ESP32 GPIO 22  -> SEN0539 C/R (SCL)
+
+2. MOSFET MODULES (4x LR7843 - Logic Side / 3.3V)
+- ESP32 GPIO 25  -> LR7843 #1 PWM
+- ESP32 GPIO 27  -> LR7843 #2 PWM
+- ESP32 GPIO 14  -> LR7843 #3 PWM
+- ESP32 GPIO 13  -> LR7843 #4 PWM
+- ESP32 GND      -> Shared GND for all 4x LR7843 modules
+
+3. SOLENOIDS & 12V POWER (4x JF-1039 - Load Side / 12V DC)
+* Repeat for each of the 4 channels:
+- 12V PSU (+)    -> LR7843 (+) AND Solenoid Wire #1 (joined in the same screw terminal)
+- 12V PSU (-)    -> LR7843 (-)
+- LR7843 LOAD    -> Solenoid Wire #2
+- 1N4007 Diode   -> Connected across LR7843 (+) and LOAD terminals (stripe/cathode to +, anode to LOAD)
+
+4. INFRARED (IR) RECEIVER (TSOP4838 - 38kHz with RC Power Filter)
+* Looking at the convex lens from the front, pins left-to-right: OUT, GND, VCC
+- ESP32 3V3      -> 100 Ohm Resistor -> TSOP4838 Pin 3 (VCC)
+- Capacitor      -> 4.7uF - 10uF electrolytic connected between TSOP4838 Pin 3 (VCC, + leg) and GND (- leg, striped)
+- ESP32 GND      -> TSOP4838 Pin 2 (GND)
+- ESP32 GPIO 16  -> TSOP4838 Pin 1 (OUT / SIG)
+
+5. INFRARED (IR) TRANSMITTER (TSAL6200-ES21 LED + 2N2222A NPN Transistor)
+* 2N2222A TO-92 flat side facing you, pins left-to-right: Emitter (E), Base (B), Collector (C)
+  (Note: If using P2N2222A, pinout is reversed: C, B, E)
+- ESP32 GPIO 4   -> 1 kOhm Resistor -> 2N2222A Pin 2 (Base)
+- ESP32 GND      -> 2N2222A Pin 1 (Emitter)
+- 5V_SYS Rail    -> 33 - 47 Ohm Resistor -> TSAL6200 Anode (+, longer leg)
+- TSAL6200 Cathode (-, shorter leg / flat edge) -> 2N2222A Pin 3 (Collector)
+
+6. PUSH BUTTON (Tact Switch)
+- ESP32 GPIO 17  -> Button Pin 1 (configured as INPUT_PULLUP in code)
+- ESP32 GND      -> Button Pin 2
+
+7. AUDIO PLAYER & AMPLIFIER (DFPlayer Mini) & SPEAKER (1W, 8 Ohm)
+* Top view (notch at top, microSD slot at bottom): Left pins 1-8 (top-to-bottom), Right pins 16-9 (top-to-bottom)
+* Decoupling Capacitor: 100uF - 470uF electrolytic between DFPlayer Pin 1 (VCC, + leg) and Pin 7 (GND, - leg)
+* Series Resistor: 1 kOhm on RX line prevents UART noise / speaker buzzing
+- 5V_SYS Rail    -> DFPlayer Pin 1 (VCC)
+- ESP32 GND      -> DFPlayer Pin 7 (GND) [and/or Pin 10 (GND)]
+- ESP32 GPIO 26  -> 1 kOhm Resistor -> DFPlayer Pin 2 (RX / UART TX2)
+- ESP32 GPIO 32  -> DFPlayer Pin 3 (TX / UART RX2 - optional, for playback status)
+- ESP32 GPIO 33  -> DFPlayer Pin 16 (BUSY - LOW while playing, used for Echo Guard)
+- DFPlayer Pin 6 (SPK_1) -> Speaker (+)
+- DFPlayer Pin 8 (SPK_2) -> Speaker (-)
+
+* FREED GPIOs (Previously used by SPI SD Card Reader): GPIO 5, GPIO 18, GPIO 19, GPIO 23
