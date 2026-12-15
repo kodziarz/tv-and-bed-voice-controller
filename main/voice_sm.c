@@ -33,6 +33,7 @@
 #include "button.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "fault.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -211,7 +212,7 @@ static void set_state(sm_state_t st)
 }
 
 /* Play a prompt, then apply the echo guard. */
-static void say(const char *prompt)
+static bool say(const char *prompt)
 {
     ESP_LOGD(TAG, "prompt %s (voice input ignored while playing)", prompt);
     s_busy = prompt;
@@ -221,6 +222,7 @@ static void say(const char *prompt)
     vTaskDelay(pdMS_TO_TICKS(ECHO_GUARD_MS));
     sen0539_flush();
     s_busy = "idle";
+    return ok;
 }
 
 static const compound_spec_t *compound_spec(cmd_t c)
@@ -790,6 +792,20 @@ static void stall_check_cb(void *arg)
     }
 }
 
+/* Announce a failed peripheral once no dialog is in progress. */
+static void handle_faults(void)
+{
+    bool online = sen0539_is_online();
+    fault_set(FAULT_VOICE_MODULE, !online || !sen0539_reads_ok(),
+              online ? "answers, but register reads do not work" : "no answer on I2C");
+
+    fault_t f = fault_next();
+    if (f != FAULT_COUNT && s.state == ST_ASLEEP) {
+        ESP_LOGW(TAG, "announcing peripheral failure: %s", fault_prompt(f));
+        fault_spoken(f, say(fault_prompt(f)));
+    }
+}
+
 static void sm_task(void *arg)
 {
     ESP_LOGI(TAG, "poll loop running: reading the voice module every %d ms", SEN0539_POLL_INTERVAL_MS);
@@ -803,6 +819,7 @@ static void sm_task(void *arg)
             handle_voice(id);
         }
         handle_timeouts();
+        handle_faults();
 
 #if STATUS_LOG_INTERVAL_MS > 0
         if (now_ms() - s_last_status_ms >= STATUS_LOG_INTERVAL_MS) {

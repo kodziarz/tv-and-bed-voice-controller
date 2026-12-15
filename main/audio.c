@@ -50,6 +50,12 @@ static SemaphoreHandle_t s_mutex;
 static bool s_online;
 static bool s_apply_volume;              /* player restarted: volume is lost */
 static int64_t s_last_tx_ms;
+static bool s_finished;                  /* set by incoming frames, cleared  */
+static bool s_failed;                    /* when a new prompt is started     */
+static bool s_busy_works;                /* BUSY was seen LOW during playback */
+static bool s_busy_stuck;                /* BUSY is LOW while nothing plays  */
+static bool s_busy_warned;
+static int64_t s_busy_low_since = -1;
 static uint8_t s_rx[FRAME_LEN];
 static int s_rx_len;
 
@@ -87,13 +93,18 @@ static uint16_t checksum(const uint8_t *f)
     return (uint16_t)-sum;
 }
 
-static void send_cmd(uint8_t cmd, uint16_t param)
+/* The player drops commands that follow each other too quickly. */
+static void wait_cmd_gap(void)
 {
-    /* The player drops commands that follow each other too quickly. */
     int64_t wait = s_last_tx_ms + DFPLAYER_CMD_GAP_MS - now_ms();
     if (wait > 0) {
         vTaskDelay(pdMS_TO_TICKS(wait));
     }
+}
+
+static void send_cmd(uint8_t cmd, uint16_t param)
+{
+    wait_cmd_gap();
     uint8_t f[FRAME_LEN] = { 0x7E, 0xFF, 0x06, cmd, 0x00, param >> 8, param & 0xFF, 0, 0, 0xEF };
     uint16_t sum = checksum(f);
     f[7] = sum >> 8;
@@ -116,6 +127,7 @@ static void note_frame(const frame_t *f)
         break;
     case EVT_CARD_REMOVED:
         ESP_LOGE(TAG, "DFPlayer: SD card REMOVED - no prompts");
+        s_failed = true;
         break;
     case EVT_READY:
         ESP_LOGI(TAG, "DFPlayer started, SD card %s", (f->param & 0x02) ? "found" : "NOT FOUND");
@@ -123,6 +135,10 @@ static void note_frame(const frame_t *f)
         break;
     case EVT_ERROR:
         ESP_LOGW(TAG, "DFPlayer error %u: %s", f->param, error_text(f->param));
+        s_failed = true;
+        break;
+    case EVT_TRACK_FINISHED:
+        s_finished = true;
         break;
     default:
         break;
@@ -196,7 +212,8 @@ static void set_player_volume(void)
 
 /* ------------------------------------------------------------ playback -- */
 
-typedef enum { START_OK, START_OK_NO_BUSY, START_ALREADY_FINISHED, START_FAILED } start_t;
+/* The player's own reports (status query, "finished" message) decide when a
+ * prompt starts and ends. BUSY is the fallback if it does not answer. */
 
 static bool wait_idle(int timeout_ms)
 {
@@ -210,67 +227,127 @@ static bool wait_idle(int timeout_ms)
     return true;
 }
 
-static start_t start_prompt(const char *prompt)
+/* True if BUSY has been LOW long enough to be more than a glitch. */
+static bool busy_is_low(void)
+{
+    if (s_busy_stuck || !is_busy()) {
+        s_busy_low_since = -1;
+        return false;
+    }
+    if (s_busy_low_since < 0) {
+        s_busy_low_since = now_ms();
+    }
+    return now_ms() - s_busy_low_since >= DFPLAYER_BUSY_STABLE_MS;
+}
+
+typedef enum { PLAYER_NO_ANSWER, PLAYER_STOPPED, PLAYER_PLAYING } player_state_t;
+
+static player_state_t query_state(void)
+{
+    int r = query(CMD_QUERY_STATUS);
+    if (r < 0) {
+        return PLAYER_NO_ANSWER;
+    }
+    return (r & 0xFF) == 1 ? PLAYER_PLAYING : PLAYER_STOPPED;
+}
+
+/* Returns true once the prompt plays (or, if very short, has played). */
+static bool start_prompt(const char *prompt)
 {
     const int track = atoi(prompt);                     /* leading NNNN */
 
     drain();
+    s_busy_stuck = false;
     if (is_busy()) {
         send_cmd(CMD_STOP, 0);
         if (!wait_idle(500)) {
-            ESP_LOGE(TAG, "BUSY (GPIO%d) stays LOW although nothing should play - shorted to GND, or DFPlayer without power?",
-                     PIN_DFPLAYER_BUSY);
-            return START_FAILED;
+            ESP_LOGE(TAG, "BUSY (GPIO%d) stays LOW although nothing should play - shorted to GND, "
+                     "or DFPlayer without power?", PIN_DFPLAYER_BUSY);
+            s_busy_stuck = true;
+            s_busy_works = false;
         }
     }
+    wait_cmd_gap();
+    drain();                       /* late messages about the previous prompt */
+    s_finished = false;
+    s_failed = false;
+    s_busy_low_since = -1;
     send_cmd(CMD_PLAY_MP3_FOLDER, track);
 
     const int64_t start = now_ms();
+    int64_t next_query = start + DFPLAYER_STATUS_DELAY_MS;
     while (now_ms() - start < DFPLAYER_START_TIMEOUT_MS) {
-        if (is_busy()) {
-            return START_OK;
-        }
         frame_t f;
-        if (!read_frame(&f, 10)) {
-            continue;
+        read_frame(&f, 10);
+        if (s_failed) {
+            return false;
         }
-        if (f.cmd == EVT_ERROR) {
-            return START_FAILED;
+        if (s_finished && now_ms() - start < 100) {
+            s_finished = false;    /* the player repeats this message: it is
+                                    * still about the previous prompt */
         }
-        /* Directly after the command this can only be about the previous file. */
-        if (f.cmd == EVT_TRACK_FINISHED && now_ms() - start > 300) {
-            return START_ALREADY_FINISHED;
+        if (s_finished) {
+            return true;
+        }
+        if (busy_is_low()) {
+            s_busy_works = true;
+            return true;
+        }
+        if (s_online && now_ms() >= next_query) {
+            if (query_state() == PLAYER_PLAYING) {
+                return true;
+            }
+            next_query = now_ms() + DFPLAYER_STATUS_DELAY_MS;
         }
     }
-    /* BUSY never went LOW: not playing, or the BUSY wire is missing. */
-    int status = query(CMD_QUERY_STATUS);
-    if (status >= 0 && (status & 0xFF) == 1) {
-        ESP_LOGW(TAG, "DFPlayer is playing but BUSY stays HIGH - check DFPlayer pin 16 -> GPIO%d",
-                 PIN_DFPLAYER_BUSY);
-        return START_OK_NO_BUSY;
-    }
-    return START_FAILED;
+    return s_finished;
 }
 
-static void wait_finished(const char *prompt, bool use_busy)
+static void wait_finished(const char *prompt)
 {
     const int64_t start = now_ms();
-    int64_t idle_since = -1;
+    int64_t next_query = start + 1000;
+    int64_t high_since = -1;
+    bool was_low = false;                               /* BUSY, this prompt */
+    int no_answer = 0;
+
     while (now_ms() - start < DFPLAYER_MAX_PLAY_MS) {
         frame_t f;
-        bool got = read_frame(&f, 10);
-        if (!use_busy) {
-            if (got && (f.cmd == EVT_TRACK_FINISHED || f.cmd == EVT_ERROR)) {
-                return;
+        read_frame(&f, 10);
+        if (s_finished || s_failed) {
+            return;
+        }
+
+        bool ask = false;
+        if (busy_is_low()) {
+            s_busy_works = was_low = true;
+            high_since = -1;
+        } else if (was_low && !is_busy()) {
+            if (high_since < 0) {
+                high_since = now_ms();
+            }
+            ask = now_ms() - high_since >= DFPLAYER_IDLE_STABLE_MS;
+        }
+
+        const bool uart_ok = s_online && no_answer < 2;
+        if (!uart_ok) {
+            if (ask) {
+                return;                                 /* BUSY is all we have */
             }
             continue;
         }
-        if (is_busy()) {
-            idle_since = -1;
-        } else if (idle_since < 0) {
-            idle_since = now_ms();
-        } else if (now_ms() - idle_since >= DFPLAYER_IDLE_STABLE_MS) {
-            return;
+        if (ask || now_ms() >= next_query) {
+            player_state_t st = query_state();
+            if (st == PLAYER_STOPPED) {
+                return;
+            }
+            if (st == PLAYER_PLAYING) {
+                was_low = false;
+                no_answer = 0;
+            } else {
+                no_answer++;
+            }
+            next_query = now_ms() + 1000;
         }
     }
     ESP_LOGW(TAG, "%s still playing after %d ms - stopped", prompt, DFPLAYER_MAX_PLAY_MS);
@@ -286,25 +363,29 @@ bool audio_play(const char *prompt)
     }
     ESP_LOGI(TAG, "playing %s", prompt);
     const int64_t t0 = now_ms();
-    start_t st = start_prompt(prompt);
-    if (st == START_FAILED) {
+    bool ok = start_prompt(prompt);
+    if (!ok) {
         ESP_LOGE(TAG, "%s did NOT play - is /mp3/%.4s.mp3 on the DFPlayer's SD card?%s", prompt, prompt,
                  s_online ? "" : " (the player has never answered: check its wiring and power)");
     } else {
-        if (st != START_ALREADY_FINISHED) {
-            wait_finished(prompt, st == START_OK);
+        wait_finished(prompt);
+        const int64_t took = now_ms() - t0;
+        ESP_LOGI(TAG, "finished %s (%.1f s)", prompt, took / 1000.0);
+        if (!s_busy_works && !s_busy_warned && took > 1000) {
+            s_busy_warned = true;
+            ESP_LOGW(TAG, "BUSY (GPIO%d) did not go LOW during playback - continuing with the player's "
+                     "UART messages instead (reported once)", PIN_DFPLAYER_BUSY);
         }
-        ESP_LOGI(TAG, "finished %s (%.1f s)", prompt, (now_ms() - t0) / 1000.0);
     }
     xSemaphoreGive(s_mutex);
-    return st != START_FAILED;
+    return ok;
 }
 
 bool audio_check_prompt(const char *prompt)
 {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     send_cmd(CMD_SET_VOLUME, 0);
-    bool ok = start_prompt(prompt) != START_FAILED;
+    bool ok = start_prompt(prompt);
     send_cmd(CMD_STOP, 0);
     wait_idle(500);
     set_player_volume();
@@ -322,6 +403,32 @@ bool audio_check_prompt(const char *prompt)
 bool audio_player_online(void)
 {
     return s_online;
+}
+
+/* With the pull-down on, an idle BUSY output still reads HIGH, an open wire
+ * reads LOW. Only meaningful while nothing plays. */
+static bool busy_wire_driven(void)
+{
+    gpio_set_pull_mode(PIN_DFPLAYER_BUSY, GPIO_PULLDOWN_ONLY);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    bool high = gpio_get_level(PIN_DFPLAYER_BUSY) == 1;
+    gpio_set_pull_mode(PIN_DFPLAYER_BUSY, GPIO_PULLUP_ONLY);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    return high;
+}
+
+const char *audio_busy_problem(void)
+{
+    if (s_busy_works) {
+        return NULL;
+    }
+    if (s_busy_stuck) {
+        return "always LOW: shorted to GND";
+    }
+    if (!busy_wire_driven()) {
+        return "no signal on the wire: open, loose or on an unconnected pin";
+    }
+    return "always HIGH: probably on the wrong DFPlayer pin (BUSY is pin 16, opposite VCC)";
 }
 
 audio_status_t audio_player_check(void)

@@ -2,6 +2,7 @@
 """Prepare the files for the DFPlayer Mini's SD card.
 
 Usage: make_sd_card.py RECORDINGS_DIR OUTPUT_DIR
+       make_sd_card.py --sounds-only OUTPUT_DIR      (just the beep and chime)
 
 Reads the prompt list ("NNNN_name") from main/app_config.h, converts
 RECORDINGS_DIR/name.wav (or .mp3) to OUTPUT_DIR/mp3/NNNN.mp3 and generates the
@@ -14,7 +15,9 @@ import re
 import subprocess
 import sys
 
-# Notes as (frequency in Hz, duration in s); frequency 0 = pause
+# Notes as (frequency in Hz, duration in s); frequency 0 = pause. Every sound
+# gets a silent lead-in because the player may swallow the start of a file.
+LEAD_IN = [(0, 0.3)]
 PING = [(660, 0.2)]
 TONES = {
     "beep": [(1000, 0.3)],
@@ -29,6 +32,10 @@ TONES = {
     "test_failed": [(300, 0.6)],
     "test_all_passed": [(523, 0.15), (659, 0.15), (784, 0.15), (1047, 0.3)],
     "test_some_failed": [(440, 0.25), (0, 0.08), (300, 0.5)],
+    # one, two or three high beeps after a low tone
+    "fail_voice_module": [(300, 0.5), (0, 0.15), (880, 0.15)],
+    "fail_infrared": [(300, 0.5), (0, 0.15), (880, 0.15), (0, 0.12), (880, 0.15)],
+    "fail_button": [(300, 0.5), (0, 0.15), (880, 0.15), (0, 0.12), (880, 0.15), (0, 0.12), (880, 0.15)],
 }
 TONE_LEVEL = 0.4  # peak, 1.0 = full scale
 FADE = 0.015  # s, avoids clicks
@@ -42,6 +49,7 @@ def ffmpeg(args, out):
 
 
 def tone(notes, out):
+    notes = LEAD_IN + notes
     inputs, filters = [], []
     for i, (freq, length) in enumerate(notes):
         expr = f"{TONE_LEVEL}*sin(2*PI*{freq}*t)*min(1,min(t,{length}-t)/{FADE})"
@@ -54,11 +62,14 @@ def tone(notes, out):
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
+    sounds_only = sys.argv[1] == "--sounds-only"
     src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]) / "mp3"
     config = pathlib.Path(__file__).resolve().parent.parent / "main" / "app_config.h"
     prompts = re.findall(r'"(\d{4})_(\w+)"', config.read_text(encoding="utf-8"))
     if len({n for n, _ in prompts}) != len(prompts):
         sys.exit("app_config.h uses a file number twice")
+    if sounds_only:
+        prompts = [p for p in prompts if p[1] in ("beep", "chime")]
     dst.mkdir(parents=True, exist_ok=True)
 
     missing = []

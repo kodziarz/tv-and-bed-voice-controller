@@ -55,6 +55,12 @@ it into the DFPlayer. The script takes the numbers and names from the
 Self-test announcements without a recording become tones; to have them spoken,
 add recordings with the names shown in the script's output and run it again.
 
+`make_sd_card.py --sounds-only sdcard` creates only the beep (`0041.mp3`) and
+the chime (`0042.mp3`).
+
+The player's UART messages decide when a prompt has ended; the BUSY wire is
+the fallback when the player's TX wire is missing.
+
 A prompt that cannot be played is logged and skipped; the logic keeps working.
 Set the volume with `AUDIO_VOLUME_PERCENT`.
 
@@ -80,7 +86,28 @@ Set the volume with `AUDIO_VOLUME_PERCENT`.
    back down (`SELFTEST_PULSE_SOLENOIDS 0` disables this - the bed may twitch).
 
 Each test is announced on the speaker and in the console, followed by an
-OK / warning / failed sound, and a summary table is printed at the end.
+OK / warning / failed sound, and a summary table is printed at the end. If the
+voice module, the infrared or the button is unusable, its own failure message
+(below) is played instead of the general "failed".
+
+## Peripheral failure messages
+
+These failures are announced without a self-test, at boot and while running:
+
+| Message | Played when |
+|---|---|
+| `0051_fail_voice_module` | the SEN0539 does not answer on I2C, or its register reads do not work |
+| `0052_fail_infrared` | no test frame from the LED reaches the receiver (two tries at boot), or the ESP32 cannot send a code |
+| `0053_fail_button` | the button reads pressed for `BUTTON_STUCK_MS` (15 s) without a break |
+
+A message waits until no dialog is in progress, and is played once per failure,
+at most every 10 minutes for the same peripheral (settings: `app_config.h`,
+section 11). `PERIPHERAL FAILURE` and `failure ended` are logged.
+
+Not announced: a failed DFPlayer, SD card or speaker (nothing left to speak
+with - see the console), and the MOSFETs / solenoids (not detectable). The
+infrared path is only tested at boot and in the self-test, so an LED that
+breaks later is noticed at the next of these.
 
 ## Console diagnostics
 

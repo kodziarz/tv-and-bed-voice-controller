@@ -27,6 +27,10 @@ typedef struct {
 /* Queries the player and logs the result; re-applies the volume. */
 audio_status_t audio_player_check(void);
 
+/* NULL if BUSY was seen LOW during playback, otherwise the likely cause.
+ * Call after at least one prompt was played and while nothing plays. */
+const char *audio_busy_problem(void);
+
 /* Checks silently (volume 0) that the player can start this prompt. */
 bool audio_check_prompt(const char *prompt);
 

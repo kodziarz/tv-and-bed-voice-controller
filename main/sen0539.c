@@ -431,6 +431,9 @@ uint8_t sen0539_get_cmdid(void)
         s_online = true;
         s_err_count = 0;
         uint8_t wake = 0;
+        if (!s_reads_ok) {
+            s_reads_ok = calibrate();   /* was absent at boot: never calibrated */
+        }
         sen0539_get_wake_time(&wake);
         configure(wake);
         return 0;                 /* drop whatever was latched meanwhile */

@@ -7,6 +7,7 @@
 #include "bed.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "fault.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ir.h"
@@ -33,6 +34,7 @@ static const char *const k_prompts[] = {
     PROMPT_TEST_AUDIO_PLAYER, PROMPT_TEST_VOICE_MODULE, PROMPT_TEST_IR_LOOPBACK, PROMPT_TEST_IR_CODES,
     PROMPT_TEST_BED_OUTPUTS, PROMPT_TEST_OK, PROMPT_TEST_WARNING, PROMPT_TEST_FAILED,
     PROMPT_TEST_ALL_PASSED, PROMPT_TEST_SOME_FAILED, PROMPT_BEEP, PROMPT_CHIME,
+    PROMPT_FAIL_VOICE_MODULE, PROMPT_FAIL_INFRARED, PROMPT_FAIL_BUTTON,
 };
 static const char *const k_ir_prompts[] = PROMPT_IR_BUTTONS;
 
@@ -67,14 +69,11 @@ static void announce_test(int no, const char *name, const char *prompt)
     announce(prompt);
 }
 
-static void finish_test(const char *name, result_t res, const char *fmt, ...)
+/* fault: whose message to play on failure, FAULT_COUNT = the general one */
+static void vfinish_test(const char *name, result_t res, fault_t fault, const char *fmt, va_list ap)
 {
-
     char detail[160];
-    va_list ap;
-    va_start(ap, fmt);
     vsnprintf(detail, sizeof(detail), fmt, ap);
-    va_end(ap);
 
     if (s_count < MAX_TESTS) {
         s_results[s_count].name = name;
@@ -93,12 +92,37 @@ static void finish_test(const char *name, result_t res, const char *fmt, ...)
         break;
     case RES_FAIL:
         ESP_LOGE(TAG, "RESULT %s: FAILED - %s", name, detail);
+        if (fault != FAULT_COUNT) {
+            fault_set(fault, true, detail);
+            if (audio_play(fault_prompt(fault))) {
+                fault_spoken(fault, true);   /* do not repeat it after the self-test */
+                vTaskDelay(pdMS_TO_TICKS(150));
+                break;
+            }
+        }
         announce(PROMPT_TEST_FAILED);
         break;
     case RES_SKIP:
         ESP_LOGI(TAG, "RESULT %s: skipped - %s", name, detail);
         break;
     }
+}
+
+static void finish_test(const char *name, result_t res, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfinish_test(name, res, FAULT_COUNT, fmt, ap);
+    va_end(ap);
+}
+
+/* The peripheral is unusable: FAILED, announced with its own message. */
+static void fail_test(const char *name, fault_t fault, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfinish_test(name, RES_FAIL, fault, fmt, ap);
+    va_end(ap);
 }
 
 /* --------------------------------------------------------------- tests -- */
@@ -122,10 +146,17 @@ static void test_audio_player(void)
     const char *name = "DFPlayer";
     announce_test(2, "DFPlayer Mini: UART, SD card, prompt files", PROMPT_TEST_AUDIO_PLAYER);
     audio_status_t st = audio_player_check();
+    const char *busy_problem = audio_busy_problem();
+    if (busy_problem) {
+        ESP_LOGW(TAG, "  BUSY (GPIO%d): %s", PIN_DFPLAYER_BUSY, busy_problem);
+    } else {
+        ESP_LOGI(TAG, "  BUSY (GPIO%d): OK, LOW during playback", PIN_DFPLAYER_BUSY);
+    }
 
     int ok = 0, checked = 0;
 #if SELFTEST_CHECK_ALL_PROMPTS
-    ESP_LOGI(TAG, "  checking %d prompt files silently:", (int)PROMPT_COUNT);
+    ESP_LOGI(TAG, "  checking %d prompt files at volume 0 - the speaker is SILENT for about %d s:",
+             (int)PROMPT_COUNT, (int)PROMPT_COUNT * 7 / 10);
     const size_t n = sizeof(k_prompts) / sizeof(k_prompts[0]);
     for (size_t i = 0; i < PROMPT_COUNT && !aborted(); i++, checked++) {
         ok += audio_check_prompt(i < n ? k_prompts[i] : k_ir_prompts[i - n]);
@@ -138,6 +169,8 @@ static void test_audio_player(void)
     } else if (!st.online) {
         finish_test(name, RES_WARN, "%d/%d prompts playable, but no UART answer (TX pin 3 -> GPIO%d, optional)",
                     ok, checked, PIN_DFPLAYER_RX);
+    } else if (busy_problem) {
+        finish_test(name, RES_WARN, "%d/%d prompts playable; BUSY wire: %s", ok, checked, busy_problem);
     } else {
         finish_test(name, RES_OK, "answers, %d files on the card, %d/%d prompts playable", st.files, ok, checked);
     }
@@ -147,11 +180,13 @@ static void test_voice_module(void)
 {
     const char *name = "Voice module";
     announce_test(3, "voice module SEN0539 (I2C)", PROMPT_TEST_VOICE_MODULE);
-    if (sen0539_check() == ESP_OK) {
-        finish_test(name, RES_OK, "answers on I2C address 0x%02X", SEN0539_I2C_ADDR);
+    if (sen0539_check() != ESP_OK) {
+        fail_test(name, FAULT_VOICE_MODULE, "no answer at 0x%02X (I2C switch, SDA GPIO%d, SCL GPIO%d)",
+                  SEN0539_I2C_ADDR, PIN_I2C_SDA, PIN_I2C_SCL);
+    } else if (!sen0539_reads_ok()) {
+        fail_test(name, FAULT_VOICE_MODULE, "answers at 0x%02X, but register reads do not work", SEN0539_I2C_ADDR);
     } else {
-        finish_test(name, RES_FAIL, "no answer at 0x%02X (I2C switch, SDA GPIO%d, SCL GPIO%d)",
-                    SEN0539_I2C_ADDR, PIN_I2C_SDA, PIN_I2C_SCL);
+        finish_test(name, RES_OK, "answers on I2C address 0x%02X", SEN0539_I2C_ADDR);
     }
     sen0539_flush();
 }
@@ -170,13 +205,16 @@ static void test_ir_loopback(void)
     ir_loopback_result_t r;
     bool ok = ir_loopback_test(&r);
     const char *hint = ir_loopback_hint(&r, pin);
+    if (r.frames_matched > 0) {
+        fault_set(FAULT_IR, false, "loopback test passed");
+    }
     if (ok) {
         finish_test(name, RES_OK, "%d/%d frames correct, worst %+d/%+d us", r.frames_matched,
                     r.frames_sent, r.worst_mark_dev_us, r.worst_space_dev_us);
     } else if (r.frames_matched > 0) {
         finish_test(name, RES_WARN, "%d/%d frames correct: %s", r.frames_matched, r.frames_sent, hint);
     } else {
-        finish_test(name, RES_FAIL, "%d/%d received, 0 correct: %s", r.frames_received, r.frames_sent, hint);
+        fail_test(name, FAULT_IR, "%d/%d received, 0 correct: %s", r.frames_received, r.frames_sent, hint);
     }
 }
 
@@ -245,7 +283,9 @@ int selftest_run(selftest_abort_fn should_abort)
         }
         steps[i]();
     }
-    if (s_count < MAX_TESTS) {
+    if (fault_active(FAULT_BUTTON)) {
+        fail_test("Button", FAULT_BUTTON, "stuck pressed, or GPIO%d shorted to GND", PIN_BUTTON);
+    } else if (s_count < MAX_TESTS) {
         s_results[s_count].name = "Button";
         s_results[s_count].res = RES_OK;
         snprintf(s_results[s_count].detail, sizeof(s_results[0].detail), "long press detected (GPIO%d)",

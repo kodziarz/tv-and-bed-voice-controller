@@ -10,6 +10,7 @@
 #include "bed.h"
 #include "button.h"
 #include "esp_log.h"
+#include "fault.h"
 #include "ir.h"
 #include "nvs_flash.h"
 #include "selftest.h"
@@ -45,6 +46,13 @@ void app_main(void)
 #if IR_LOOPBACK_TEST_AT_BOOT
     ir_loopback_result_t loop;
     bool loopback = ir_loopback_test(&loop);
+    if (loop.frames_matched == 0) {
+        ESP_LOGW(TAG, "no correct IR test frame - repeating the test once");
+        loopback = ir_loopback_test(&loop);
+    }
+    if (loop.frames_matched == 0) {
+        fault_set(FAULT_IR, true, ir_loopback_hint(&loop, rx_pin));
+    }
 #endif
     int ir_programmed = 0;
     for (int b = 0; b < IR_BTN_COUNT; b++) {
@@ -95,6 +103,13 @@ void app_main(void)
                  player.files, selftest_prompt_count());
     }
 #if BOOT_BEEP_ENABLE
+    const char *busy_problem = beep_ok ? audio_busy_problem() : NULL;
+    if (busy_problem) {
+        ESP_LOGW(TAG, "DFPlayer BUSY (GPIO%d)            : %s (prompts work without it)", PIN_DFPLAYER_BUSY,
+                 busy_problem);
+    } else if (beep_ok) {
+        ESP_LOGI(TAG, "DFPlayer BUSY (GPIO%d)            : OK", PIN_DFPLAYER_BUSY);
+    }
     if (beep_ok) {
         ESP_LOGI(TAG, "Speaker                          : beep played - did you hear it?");
     } else {

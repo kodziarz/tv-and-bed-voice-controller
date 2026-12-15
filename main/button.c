@@ -4,6 +4,7 @@
 #include "app_config.h"
 #include "bed.h"
 #include "esp_log.h"
+#include "fault.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "tv_actions.h"
@@ -21,6 +22,7 @@ static void button_task(void *arg)
     int raw_stable_ms = 0;
     int held_ms = 0;
     bool long_sent = false;
+    int low_ms = 0;               /* counted even while not armed */
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
@@ -30,6 +32,18 @@ static void button_task(void *arg)
             raw_stable_ms = 0;
         } else if (raw_stable_ms < BUTTON_DEBOUNCE_MS) {
             raw_stable_ms += POLL_MS;
+        }
+
+        if (!raw) {
+            if (low_ms >= BUTTON_STUCK_MS) {
+                fault_set(FAULT_BUTTON, false, "released");
+            }
+            low_ms = 0;
+        } else if (low_ms < BUTTON_STUCK_MS) {
+            low_ms += POLL_MS;
+            if (low_ms >= BUTTON_STUCK_MS) {
+                fault_set(FAULT_BUTTON, true, "pressed without a break - stuck, or GPIO shorted to GND");
+            }
         }
 
         if (!s_armed) {

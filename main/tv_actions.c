@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "app_config.h"
 #include "esp_log.h"
+#include "fault.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -28,6 +29,14 @@ static bool still_valid(const tv_action_t *a)
     return a->gen == s_gen;
 }
 
+static void send_button(ir_button_t btn)
+{
+    esp_err_t err = ir_send(btn);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {   /* NOT_FOUND = not learned yet */
+        fault_set(FAULT_IR, true, esp_err_to_name(err));
+    }
+}
+
 static void worker(void *arg)
 {
     tv_action_t a;
@@ -38,7 +47,7 @@ static void worker(void *arg)
         }
         switch (a.type) {
         case ACT_SINGLE:
-            ir_send(a.btn);
+            send_button(a.btn);
             break;
         case ACT_REPEAT:
             ESP_LOGI(TAG, "%s x%d", ir_button_name(a.btn), a.count);
@@ -47,7 +56,7 @@ static void worker(void *arg)
                     vTaskDelay(pdMS_TO_TICKS(a.delay_ms));
                 }
                 if (still_valid(&a)) {
-                    ir_send(a.btn);
+                    send_button(a.btn);
                 }
             }
             break;
@@ -60,7 +69,7 @@ static void worker(void *arg)
                     vTaskDelay(pdMS_TO_TICKS(CHANNEL_DIGIT_DELAY_MS));
                 }
                 if (still_valid(&a)) {
-                    ir_send(IR_BTN_0 + (*p - '0'));
+                    send_button(IR_BTN_0 + (*p - '0'));
                 }
             }
             break;

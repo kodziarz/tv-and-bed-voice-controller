@@ -122,6 +122,8 @@
 #define BUTTON_DEBOUNCE_MS 30
 /* Hold this long to start the self-test sequence (section 10). */
 #define BUTTON_LONG_PRESS_MS 3000
+/* Pressed without a break for this long = stuck or shorted (section 11). */
+#define BUTTON_STUCK_MS 15000
 /* Any press immediately stops the solenoids and pending IR sequences;
  * a short press also cancels the active voice dialog. */
 
@@ -172,7 +174,7 @@
 /* Volume of the module's own speaker, in % (set at boot and after a
  * reconnect; -1 = leave unchanged). Converted to the module's level range
  * SEN0539_VOLUME_LEVEL_MIN..MAX (DFRobot library: 1..7), so 50 % -> 4. */
-#define SEN0539_VOLUME_PERCENT 30
+#define SEN0539_VOLUME_PERCENT 20
 #define SEN0539_VOLUME_LEVEL_MIN 1
 #define SEN0539_VOLUME_LEVEL_MAX 7
 
@@ -219,7 +221,7 @@
  *  8. AUDIO PROMPTS  (DFPlayer Mini)
  * ========================================================================= */
 /* Volume of prompts, 0..100 % of the DFPlayer's range (0..30) */
-#define AUDIO_VOLUME_PERCENT 30
+#define AUDIO_VOLUME_PERCENT 20
 
 /* After power-up / reset the player needs 1.5 - 3 s to read its card. */
 #define DFPLAYER_BOOT_WAIT_MS 4000
@@ -227,8 +229,12 @@
 #define DFPLAYER_CMD_GAP_MS 100
 /* Max wait for the answer to a query. */
 #define DFPLAYER_REPLY_TIMEOUT_MS 500
-/* Max time from the play command until BUSY goes LOW. */
+/* Max time from the play command until the player reports playing. */
 #define DFPLAYER_START_TIMEOUT_MS 1000
+/* First status query after the play command, and the repeat interval. */
+#define DFPLAYER_STATUS_DELAY_MS 200
+/* BUSY must be LOW this long to count as playing (ignores glitches). */
+#define DFPLAYER_BUSY_STABLE_MS 50
 /* BUSY must stay HIGH this long before a prompt counts as finished. */
 #define DFPLAYER_IDLE_STABLE_MS 80
 /* Longest allowed prompt; stopped afterwards. */
@@ -247,22 +253,22 @@
 #define PROMPT_NOT_PROGRAMMED "0007_not_programmed"
 
 /* Wizard prompts, in wizard order: Power, CH+, CH-, 0..9, VOL+, VOL- */
-#define PROMPT_IR_BUTTONS {        \
-    "0011_press_power",           \
-    "0012_press_channel_up",      \
-    "0013_press_channel_down",    \
-    "0014_press_0",               \
-    "0015_press_1",               \
-    "0016_press_2",               \
-    "0017_press_3",               \
-    "0018_press_4",               \
-    "0019_press_5",               \
-    "0020_press_6",               \
-    "0021_press_7",               \
-    "0022_press_8",               \
-    "0023_press_9",               \
-    "0024_press_volume_up",       \
-    "0025_press_volume_down",     \
+#define PROMPT_IR_BUTTONS {    \
+    "0011_press_power",        \
+    "0012_press_channel_up",   \
+    "0013_press_channel_down", \
+    "0014_press_0",            \
+    "0015_press_1",            \
+    "0016_press_2",            \
+    "0017_press_3",            \
+    "0018_press_4",            \
+    "0019_press_5",            \
+    "0020_press_6",            \
+    "0021_press_7",            \
+    "0022_press_8",            \
+    "0023_press_9",            \
+    "0024_press_volume_up",    \
+    "0025_press_volume_down",  \
 }
 
 /* Self-test announcements (played before / after each test) */
@@ -280,6 +286,11 @@
 /* Test sounds (the DFPlayer can only play files, not generate tones) */
 #define PROMPT_BEEP "0041_beep"
 #define PROMPT_CHIME "0042_chime"
+
+/* Peripheral failures (section 11) */
+#define PROMPT_FAIL_VOICE_MODULE "0051_fail_voice_module"
+#define PROMPT_FAIL_INFRARED "0052_fail_infrared"
+#define PROMPT_FAIL_BUTTON "0053_fail_button"
 
 /* Short beep at boot to check player + speaker (0 = off) */
 #define BOOT_BEEP_ENABLE 1
@@ -301,13 +312,29 @@
 /* =========================================================================
  * 10. SELF-TEST  (long button press)
  * ========================================================================= */
-/* Try every prompt file silently (about 0.5 s each) and list missing ones. */
+/* Try every prompt file silently (about 0.7 s each) and list missing ones. */
 #define SELFTEST_CHECK_ALL_PROMPTS 1
 /* Solenoid test: energise each output briefly so it clicks once.
  * WARNING: the bed may twitch. 0 = skip this test. */
 #define SELFTEST_PULSE_SOLENOIDS 1
 #define SELFTEST_SOLENOID_PULSE_MS 150
 #define SELFTEST_SOLENOID_GAP_MS 800
+
+/* =========================================================================
+ * 11. PERIPHERAL FAILURE MESSAGES
+ * =========================================================================
+ * A failure that makes a peripheral unusable is announced once, as soon as no
+ * dialog is in progress, without any self-test. Every failure is also logged. */
+#define FAULT_ANNOUNCE_ENABLE 1
+/* Working again for this long = repaired (a later failure is a new one). */
+#define FAULT_CLEAR_MS 5000
+/* Minimum time between two announcements of the same failure, so that a loose
+ * wire does not make the device talk all the time. */
+#define FAULT_MIN_INTERVAL_MS (10 * 60 * 1000)
+/* If the message could not be played: try again after this time ... */
+#define FAULT_RETRY_MS 60000
+/* ... at most this many times in total. */
+#define FAULT_MAX_ATTEMPTS 3
 
 /* After the 15th button: 0 = go to sleep, 1 = stay in LISTENING_COMMAND */
 #define WIZARD_DONE_STAY_LISTENING 0
