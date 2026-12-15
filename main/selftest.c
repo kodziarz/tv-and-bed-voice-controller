@@ -33,7 +33,7 @@ static const char *const k_prompts[] = {
     PROMPT_PROGRAMMING_TV, PROMPT_PROGRAMMING_DONE, PROMPT_NOT_PROGRAMMED,
     PROMPT_TEST_AUDIO_PLAYER, PROMPT_TEST_VOICE_MODULE, PROMPT_TEST_IR_LOOPBACK, PROMPT_TEST_IR_CODES,
     PROMPT_TEST_BED_OUTPUTS, PROMPT_TEST_OK, PROMPT_TEST_WARNING, PROMPT_TEST_FAILED,
-    PROMPT_TEST_ALL_PASSED, PROMPT_TEST_SOME_FAILED, PROMPT_BEEP, PROMPT_CHIME,
+    PROMPT_TEST_ALL_PASSED, PROMPT_TEST_SOME_FAILED, PROMPT_BEEP, PROMPT_CHIME, PROMPT_TEST_PROGRESS,
     PROMPT_FAIL_VOICE_MODULE, PROMPT_FAIL_INFRARED, PROMPT_FAIL_BUTTON,
 };
 static const char *const k_ir_prompts[] = PROMPT_IR_BUTTONS;
@@ -160,6 +160,12 @@ static void test_audio_player(void)
     const size_t n = sizeof(k_prompts) / sizeof(k_prompts[0]);
     for (size_t i = 0; i < PROMPT_COUNT && !aborted(); i++, checked++) {
         ok += audio_check_prompt(i < n ? k_prompts[i] : k_ir_prompts[i - n]);
+#if SELFTEST_PROGRESS_EVERY > 0
+        if ((i + 1) % SELFTEST_PROGRESS_EVERY == 0 && i + 1 < PROMPT_COUNT) {
+            ESP_LOGI(TAG, "  %d/%d files checked", (int)(i + 1), (int)PROMPT_COUNT);
+            announce(PROMPT_TEST_PROGRESS);
+        }
+#endif
     }
 #endif
     if (checked > 0 && ok == 0) {

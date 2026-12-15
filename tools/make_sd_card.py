@@ -32,6 +32,7 @@ TONES = {
     "test_failed": [(300, 0.6)],
     "test_all_passed": [(523, 0.15), (659, 0.15), (784, 0.15), (1047, 0.3)],
     "test_some_failed": [(440, 0.25), (0, 0.08), (300, 0.5)],
+    "test_progress": [(660, 0.08), (0, 0.06), (660, 0.08)],
     # one, two or three high beeps after a low tone
     "fail_voice_module": [(300, 0.5), (0, 0.15), (880, 0.15)],
     "fail_infrared": [(300, 0.5), (0, 0.15), (880, 0.15), (0, 0.12), (880, 0.15)],

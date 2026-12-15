@@ -76,7 +76,9 @@ Set the volume with `AUDIO_VOLUME_PERCENT`.
 
 1. Speaker: three-note chime (clean sound = DFPlayer and speaker OK).
 2. DFPlayer: UART answer, number of files, then every prompt is started
-   silently to find missing files.
+   silently to find missing files (about 0.7 s each); after every 10 files
+   `0043_test_progress` is played so you know the test is still running
+   (`SELFTEST_PROGRESS_EVERY`).
 3. Voice module: I2C register read.
 4. Infrared loopback: the LED sends 3 test frames (a pattern no TV reacts
    to) that the receiver must capture with the right pulse count and timing

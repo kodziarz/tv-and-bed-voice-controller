@@ -286,6 +286,8 @@
 /* Test sounds (the DFPlayer can only play files, not generate tones) */
 #define PROMPT_BEEP "0041_beep"
 #define PROMPT_CHIME "0042_chime"
+/* Self-test: "checked another 10 prompt files" during the silent file check */
+#define PROMPT_TEST_PROGRESS "0043_test_progress"
 
 /* Peripheral failures (section 11) */
 #define PROMPT_FAIL_VOICE_MODULE "0051_fail_voice_module"
@@ -314,6 +316,8 @@
  * ========================================================================= */
 /* Try every prompt file silently (about 0.7 s each) and list missing ones. */
 #define SELFTEST_CHECK_ALL_PROMPTS 1
+/* Play PROMPT_TEST_PROGRESS after every this many checked files (0 = never). */
+#define SELFTEST_PROGRESS_EVERY 10
 /* Solenoid test: energise each output briefly so it clicks once.
  * WARNING: the bed may twitch. 0 = skip this test. */
 #define SELFTEST_PULSE_SOLENOIDS 1
