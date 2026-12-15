@@ -19,6 +19,8 @@
 #include "sen0539.h"
 #include "tv_actions.h"
 #include "voice_sm.h"
+#include "web.h"
+#include "esp_heap_caps.h"
 
 static const char *TAG = "main";
 
@@ -148,11 +150,20 @@ void app_main(void)
     } else {
         ESP_LOGW(TAG, "Push button (GPIO%d)              : PRESSED AT BOOT - stuck or shorted?", PIN_BUTTON);
     }
+    bool web_ok = web_start();
+    if (web_ok) {
+        ESP_LOGI(TAG, "WiFi + web page                  : OK - WiFi \"%s\", http://192.168.4.1", WIFI_AP_SSID);
+    } else {
+        ESP_LOGW(TAG, "WiFi + web page                  : not running");
+    }
     if (logs_ok) {
         ESP_LOGI(TAG, "Log storage (flash)              : OK - say \"Save logs\"");
     } else {
         ESP_LOGE(TAG, "Log storage (flash)              : NOT AVAILABLE (see logstore lines above)");
     }
+    ESP_LOGI(TAG, "Free RAM                         : %u bytes (largest block %u)",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     ESP_LOGI(TAG, "==================================================");
     ESP_LOGI(TAG, "hold the button %d s for the full self-test (announced on the speaker)",
              BUTTON_LONG_PRESS_MS / 1000);

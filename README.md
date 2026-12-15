@@ -139,6 +139,23 @@ access point), batches are named by boot number and uptime.
 The partition table changed: flash with `idf.py flash` (it writes the new
 table; the stored IR codes in NVS stay).
 
+## Web page (WiFi access point)
+
+The ESP32 opens its own WiFi network `LozkoTV` (password in `app_config.h`,
+section 13 - change it). Connect a phone or laptop and open
+**http://192.168.4.1**:
+
+* **Saved logs**: the batches saved with "Save logs", newest first; tap one
+  to open it (with a download link).
+* **Live log**: the console output, read from RAM once a second (nothing is
+  written to flash for it).
+
+Opening the page also sets the ESP32's clock from the phone, so batches
+saved afterwards are named by date (until the next power-off).
+
+`WEB_ENABLE 0` switches WiFi off. If the radio disturbs the audio or the
+power supply, lower `WIFI_AP_MAX_TX_POWER_QDBM`.
+
 ## Console diagnostics
 
 At boot every peripheral is initialised and a **PERIPHERAL CHECK** summary is

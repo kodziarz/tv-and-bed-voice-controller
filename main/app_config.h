@@ -364,5 +364,25 @@
 #define LOG_FLASH_MAX_BATCHES 50
 #define LOG_PARTITION_LABEL "logs"
 
+/* =========================================================================
+ * 13. WiFi ACCESS POINT + WEB PAGE
+ * =========================================================================
+ * Connect a phone to this WiFi and open http://192.168.4.1 : saved log
+ * batches and a live console. Opening the page also sets the ESP32's clock
+ * from the phone, so later batches are named by date. */
+#define WEB_ENABLE 1
+#define WIFI_AP_SSID "SterowanieMowa"
+/* At least 8 characters; "" = open network (anyone nearby can read the logs) */
+#define WIFI_AP_PASSWORD "zmien-to-haslo"
+#define WIFI_AP_CHANNEL 6
+#define WIFI_AP_MAX_CONN 2
+/* Lower WiFi transmit power in 0.25 dBm (e.g. 44 = 11 dBm) if the radio
+ * disturbs the audio or the supply; leave undefined for the default. */
+/* #define WIFI_AP_MAX_TX_POWER_QDBM 44 */
+/* Live console: poll interval, lines per answer, lines kept in the browser */
+#define WEB_LIVE_POLL_MS 1000
+#define WEB_LIVE_MAX_LINES 100
+#define WEB_CONSOLE_MAX_LINES 500
+
 /* After the 15th button: 0 = go to sleep, 1 = stay in LISTENING_COMMAND */
 #define WIZARD_DONE_STAY_LISTENING 0

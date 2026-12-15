@@ -208,7 +208,7 @@ bool logstore_init(void)
     const esp_vfs_spiffs_conf_t conf = {
         .base_path = LOGSTORE_BASE_PATH,
         .partition_label = LOG_PARTITION_LABEL,
-        .max_files = 3,
+        .max_files = 4,               /* save task + web server */
         .format_if_mount_failed = true,
     };
     esp_err_t err = esp_vfs_spiffs_register(&conf);
@@ -277,7 +277,20 @@ logstore_result_t logstore_take_result(void)
 
 void logstore_set_time(time_t now)
 {
+    time_t was = time(NULL);
     struct timeval tv = { .tv_sec = now };
     settimeofday(&tv, NULL);
-    ESP_LOGI(TAG, "clock set - new batches are named by date");
+    if (!clock_valid(was) || was - now > 5 || now - was > 5) {
+        ESP_LOGI(TAG, "clock %s - new batches are named by date", clock_valid(was) ? "corrected" : "set");
+    }
+}
+
+bool logstore_clock_valid(void)
+{
+    return clock_valid(time(NULL));
+}
+
+bool logstore_mounted(void)
+{
+    return s_mounted;
 }

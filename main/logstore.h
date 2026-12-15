@@ -36,3 +36,5 @@ logstore_result_t logstore_take_result(void);
 
 /* Set the clock (e.g. from a phone over WiFi) so batches get a date. */
 void logstore_set_time(time_t now);
+bool logstore_clock_valid(void);
+bool logstore_mounted(void);
