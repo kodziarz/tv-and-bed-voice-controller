@@ -160,6 +160,50 @@ static void diagnose_bus(void)
     }
 }
 
+static int s_volume_pct = SEN0539_VOLUME_PERCENT;   /* -1 = leave unchanged */
+
+static uint8_t volume_level(void)
+{
+    const int span = SEN0539_VOLUME_LEVEL_MAX - SEN0539_VOLUME_LEVEL_MIN;
+    return SEN0539_VOLUME_LEVEL_MIN + (span * s_volume_pct + 50) / 100;
+}
+
+static esp_err_t apply_volume(void)
+{
+    const uint8_t level = volume_level();
+    uint8_t current = 0;
+    bool known = s_reads_ok && read_reg(REG_SET_VOLUME, &current) == ESP_OK;
+    if (known && current == level) {
+        ESP_LOGI(TAG, "module volume already %u (%d%% of %d..%d)", level, s_volume_pct,
+                 SEN0539_VOLUME_LEVEL_MIN, SEN0539_VOLUME_LEVEL_MAX);
+        return ESP_OK;
+    }
+    esp_err_t err = sen0539_set_volume(level);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "failed to set module volume: %s", esp_err_to_name(err));
+    } else if (known) {
+        ESP_LOGI(TAG, "module volume %u -> %u (%d%% of %d..%d)", current, level, s_volume_pct,
+                 SEN0539_VOLUME_LEVEL_MIN, SEN0539_VOLUME_LEVEL_MAX);
+    } else {
+        ESP_LOGI(TAG, "module volume set to %u (%d%% of %d..%d)", level, s_volume_pct,
+                 SEN0539_VOLUME_LEVEL_MIN, SEN0539_VOLUME_LEVEL_MAX);
+    }
+    return err;
+}
+
+esp_err_t sen0539_set_volume_percent(int percent)
+{
+    s_volume_pct = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+    if (!s_bus) {
+        return ESP_ERR_INVALID_STATE;     /* before sen0539_init(): applied there */
+    }
+    if (!s_online) {
+        ESP_LOGW(TAG, "module offline - volume %d%% is applied when it answers", s_volume_pct);
+        return ESP_ERR_INVALID_STATE;
+    }
+    return apply_volume();
+}
+
 /* Apply our settings (at boot and after the link comes back). */
 static void configure(uint8_t current_wake)
 {
@@ -172,29 +216,9 @@ static void configure(uint8_t current_wake)
         }
     }
 #endif
-#if SEN0539_VOLUME_PERCENT >= 0
-    {
-        const int span = SEN0539_VOLUME_LEVEL_MAX - SEN0539_VOLUME_LEVEL_MIN;
-        const uint8_t level = SEN0539_VOLUME_LEVEL_MIN + (span * SEN0539_VOLUME_PERCENT + 50) / 100;
-        uint8_t current = 0;
-        bool known = s_reads_ok && read_reg(REG_SET_VOLUME, &current) == ESP_OK;
-        if (known && current == level) {
-            ESP_LOGI(TAG, "module volume already %u (%d%% of %d..%d)", level, SEN0539_VOLUME_PERCENT,
-                     SEN0539_VOLUME_LEVEL_MIN, SEN0539_VOLUME_LEVEL_MAX);
-        } else {
-            esp_err_t err = sen0539_set_volume(level);
-            if (err != ESP_OK) {
-                ESP_LOGE(TAG, "failed to set module volume: %s", esp_err_to_name(err));
-            } else if (known) {
-                ESP_LOGI(TAG, "module volume %u -> %u (%d%% of %d..%d)", current, level,
-                         SEN0539_VOLUME_PERCENT, SEN0539_VOLUME_LEVEL_MIN, SEN0539_VOLUME_LEVEL_MAX);
-            } else {
-                ESP_LOGI(TAG, "module volume set to %u (%d%% of %d..%d)", level, SEN0539_VOLUME_PERCENT,
-                         SEN0539_VOLUME_LEVEL_MIN, SEN0539_VOLUME_LEVEL_MAX);
-            }
-        }
+    if (s_volume_pct >= 0) {
+        apply_volume();
     }
-#endif
 #if SEN0539_MUTE_BUILTIN_SPEAKER
     ESP_LOGI(TAG, "muting the module's own speaker");
     if (sen0539_set_mute(true) != ESP_OK) {

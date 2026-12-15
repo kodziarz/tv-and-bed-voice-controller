@@ -14,6 +14,7 @@
 #include "ir.h"
 #include "logbuf.h"
 #include "logstore.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "selftest.h"
 #include "sen0539.h"
@@ -67,6 +68,20 @@ void app_main(void)
         ir_programmed += ir_is_programmed(b);
     }
     tv_actions_init();
+
+    /* --- Volume set with "Set module volume" (else the app_config.h values) --- */
+    {
+        nvs_handle_t h;
+        uint8_t pct;
+        if (nvs_open(VOLUME_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, VOLUME_NVS_KEY, &pct) == ESP_OK && pct <= 100) {
+                ESP_LOGI(TAG, "volume %u%% (set by voice) for the voice module and the DFPlayer", pct);
+                audio_set_volume_percent(pct);
+                sen0539_set_volume_percent(pct);   /* applied by sen0539_init() */
+            }
+            nvs_close(h);
+        }
+    }
 
     /* --- DFPlayer Mini (prompts + speaker) --- */
     audio_init();

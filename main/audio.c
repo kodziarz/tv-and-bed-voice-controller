@@ -49,6 +49,7 @@ typedef struct {
 static SemaphoreHandle_t s_mutex;
 static bool s_online;
 static bool s_apply_volume;              /* player restarted: volume is lost */
+static int s_volume_pct = AUDIO_VOLUME_PERCENT;
 static int64_t s_last_tx_ms;
 static bool s_finished;                  /* set by incoming frames, cleared  */
 static bool s_failed;                    /* when a new prompt is started     */
@@ -206,8 +207,19 @@ static int query(uint8_t cmd)
 
 static void set_player_volume(void)
 {
-    send_cmd(CMD_SET_VOLUME, VOLUME_MAX * AUDIO_VOLUME_PERCENT / 100);
+    send_cmd(CMD_SET_VOLUME, VOLUME_MAX * s_volume_pct / 100);
     s_apply_volume = false;
+}
+
+void audio_set_volume_percent(int percent)
+{
+    s_volume_pct = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+    if (s_mutex) {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        set_player_volume();
+        xSemaphoreGive(s_mutex);
+    }
+    ESP_LOGI(TAG, "DFPlayer volume %d%% (%d/%d)", s_volume_pct, VOLUME_MAX * s_volume_pct / 100, VOLUME_MAX);
 }
 
 /* ------------------------------------------------------------ playback -- */

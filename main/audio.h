@@ -31,6 +31,9 @@ audio_status_t audio_player_check(void);
  * Call after at least one prompt was played and while nothing plays. */
 const char *audio_busy_problem(void);
 
+/* Prompt volume in % (0..100). Applied at once if the player is set up. */
+void audio_set_volume_percent(int percent);
+
 /* Checks silently (volume 0) that the player can start this prompt. */
 bool audio_check_prompt(const char *prompt);
 

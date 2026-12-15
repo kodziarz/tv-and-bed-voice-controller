@@ -31,12 +31,23 @@ button timing, SEN0539 command IDs and prompt file names.
 
 ## SEN0539 setup
 
-Teach the module these command words **in this order** (learned IDs 5..17),
+Teach the module these command words **in this order** (learned IDs 5..20),
 or change `SEN_ID_*` in `app_config.h` to match your order:
 
 5 Confirm · 6 Cancel · 7 Bed up · 8 Bed down · 9 Back up · 10 Back down ·
 11 Turn on TV · 12 Channel up · 13 Channel down · 14 Change channel to ·
-15 Increase volume by · 16 Decrease volume by · 17 Remote programming
+15 Increase volume by · 16 Decrease volume by · 17 Remote programming ·
+18 Save logs · 19 Help! · 20 Set module volume
+
+**"Help!"** stops everything at once in any state: all four solenoid outputs
+off, IR sequences and remote programming aborted, dialog cancelled; then it
+says "all stopped" and listens for the next command. Like every command it is
+only heard while the module is awake (after the wake word).
+
+**"Set module volume" <number>** sets the volume of the voice module and of
+the DFPlayer prompts in % (10..100, 0 cancels), after "Confirm" like the other
+number commands; "Executing" is already played at the new volume. The value
+is kept in NVS and used again after a restart.
 
 Digits use the built-in digit commands "zero".."nine" (IDs 52..61, set by `SEN_ID_DIGIT_ZERO`).
 

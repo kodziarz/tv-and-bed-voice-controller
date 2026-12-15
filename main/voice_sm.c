@@ -39,6 +39,7 @@
 #include "freertos/task.h"
 #include "ir.h"
 #include "logstore.h"
+#include "nvs.h"
 #include "selftest.h"
 #include "sen0539.h"
 #include "tv_actions.h"
@@ -78,15 +79,18 @@ typedef enum {
     CMD_CANCEL,
     CMD_PROGRAM_REMOTE,
     CMD_SAVE_LOGS,
+    CMD_HELP,
+    CMD_SET_MODULE_VOLUME,  /* compound */
+    CMD_COUNT,
 } cmd_t;
 
 static const char *const k_cmd_names[] = {
     "?", "<wake word>", "<digit>", "Turn on TV", "Channel up", "Channel down",
     "Bed up", "Bed down", "Back up", "Back down", "Change channel to",
     "Increase volume by", "Decrease volume by", "Confirm", "Cancel", "Remote programming",
-    "Save logs",
+    "Save logs", "Help!", "Set module volume",
 };
-_Static_assert(sizeof(k_cmd_names) / sizeof(k_cmd_names[0]) == CMD_SAVE_LOGS + 1, "k_cmd_names");
+_Static_assert(sizeof(k_cmd_names) / sizeof(k_cmd_names[0]) == CMD_COUNT, "k_cmd_names");
 
 typedef struct {
     const char *name;
@@ -238,8 +242,10 @@ static const compound_spec_t *compound_spec(cmd_t c)
     static const compound_spec_t chan = { "Change channel to", LIMIT_CHANNEL_MAX_DIGITS, LIMIT_CHANNEL_MIN, LIMIT_CHANNEL_MAX, false };
     static const compound_spec_t vol_up = { "Increase volume by", LIMIT_VOLUME_MAX_DIGITS, LIMIT_VOLUME_MIN_STEPS, LIMIT_VOLUME_MAX_STEPS, ZERO_CANCELS_VOLUME };
     static const compound_spec_t vol_dn = { "Decrease volume by", LIMIT_VOLUME_MAX_DIGITS, LIMIT_VOLUME_MIN_STEPS, LIMIT_VOLUME_MAX_STEPS, ZERO_CANCELS_VOLUME };
+    static const compound_spec_t mod_vol = { "Set module volume", LIMIT_MODULE_VOLUME_MAX_DIGITS, LIMIT_MODULE_VOLUME_MIN, LIMIT_MODULE_VOLUME_MAX, ZERO_CANCELS_MODULE_VOLUME };
     _Static_assert(LIMIT_BED_MAX_DIGITS <= MAX_DIGITS_ANY && LIMIT_BACK_MAX_DIGITS <= MAX_DIGITS_ANY &&
-                   LIMIT_CHANNEL_MAX_DIGITS <= MAX_DIGITS_ANY && LIMIT_VOLUME_MAX_DIGITS <= MAX_DIGITS_ANY,
+                   LIMIT_CHANNEL_MAX_DIGITS <= MAX_DIGITS_ANY && LIMIT_VOLUME_MAX_DIGITS <= MAX_DIGITS_ANY &&
+                   LIMIT_MODULE_VOLUME_MAX_DIGITS <= MAX_DIGITS_ANY,
                    "increase MAX_DIGITS_ANY");
     switch (c) {
     case CMD_BED_UP:         return &bed_up;
@@ -249,6 +255,7 @@ static const compound_spec_t *compound_spec(cmd_t c)
     case CMD_CHANGE_CHANNEL: return &chan;
     case CMD_VOLUME_UP:      return &vol_up;
     case CMD_VOLUME_DOWN:    return &vol_dn;
+    case CMD_SET_MODULE_VOLUME: return &mod_vol;
     default:                 return NULL;
     }
 }
@@ -277,6 +284,8 @@ static cmd_t classify(uint8_t id, uint8_t *digit)
     case SEN_ID_CANCEL:           return CMD_CANCEL;
     case SEN_ID_PROGRAM_REMOTE:   return CMD_PROGRAM_REMOTE;
     case SEN_ID_SAVE_LOGS:        return CMD_SAVE_LOGS;
+    case SEN_ID_HELP:             return CMD_HELP;
+    case SEN_ID_SET_MODULE_VOLUME: return CMD_SET_MODULE_VOLUME;
     default:                      return CMD_NONE;
     }
 }
@@ -362,6 +371,41 @@ static void execute_immediate(cmd_t c)
     log_context();
 }
 
+/* "Set module volume": voice module + DFPlayer, kept in NVS for the next boot. */
+static void set_module_volume(int percent)
+{
+    bool voice_ok = sen0539_set_volume_percent(percent) == ESP_OK;
+    audio_set_volume_percent(percent);
+    nvs_handle_t h;
+    bool saved = nvs_open(VOLUME_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK;
+    if (saved) {
+        saved = nvs_set_u8(h, VOLUME_NVS_KEY, (uint8_t)percent) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
+    }
+    act("volume %d%%: voice module %s, DFPlayer set, %s", percent,
+        voice_ok ? "set" : "NOT set (offline - applied when it answers)",
+        saved ? "kept for the next boot" : "NOT saved in NVS");
+}
+
+/* "Help!": stop everything at once - bed outputs first, talk afterwards. */
+static void emergency_stop(void)
+{
+    bed_stop_all();
+    tv_actions_abort();
+    ir_learn_disarm();
+    ESP_LOGW(TAG, "HELP! all bed outputs OFF, IR sequences stopped, dialog %s aborted", k_state_names[s.state]);
+    act("EMERGENCY STOP: all bed outputs OFF, IR sequences aborted");
+    if (s.state == ST_PROGRAMMING_IR) {
+        act("abort remote programming at step %d/%d", s.wizard_index + 1, IR_BTN_COUNT);
+    }
+    clear_number();
+    say(PROMPT_ALL_STOPPED);
+    /* The module heard a word, so it is awake: the next command needs no wake word. */
+    s.forced_sleep = false;
+    set_state(ST_LISTENING_COMMAND);
+    log_context();
+}
+
 /* "Save logs": answer at once; "Logs saved" / error follows when written. */
 static void execute_save_logs(void)
 {
@@ -407,7 +451,11 @@ static void execute_compound(void)
     default: break;
     }
 
-    if (!ir_ok) {
+    if (s.pending == CMD_SET_MODULE_VOLUME) {
+        /* Set first, so that "Executing" is heard at the new volume. */
+        set_module_volume(v);
+        say(PROMPT_EXECUTING);
+    } else if (!ir_ok) {
         ESP_LOGW(TAG, "needed IR buttons are not programmed - say \"Remote programming\"");
         act("NOT executed: needed IR buttons not programmed");
         say(PROMPT_NOT_PROGRAMMED);
@@ -584,6 +632,12 @@ static void handle_voice_inner(uint8_t id)
 
     /* Any recognised word restarts the module's wake window. */
     s.awake_deadline_ms = now_ms() + SEN0539_WAKE_TIME_S * 1000;
+
+    /* Highest priority, in every state (also "asleep" if the module heard it). */
+    if (c == CMD_HELP) {
+        emergency_stop();
+        return;
+    }
 
     if (c == CMD_WAKE) {
         act("wake window (re)started: %d s", SEN0539_WAKE_TIME_S);

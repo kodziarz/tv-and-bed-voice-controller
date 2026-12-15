@@ -74,10 +74,20 @@
 #define LIMIT_VOLUME_MIN_STEPS 1
 #define LIMIT_VOLUME_MAX_STEPS 25
 
+/* "Set module volume" <percent>: voice module + DFPlayer volume. Below the
+ * minimum the prompts could not be heard any more. */
+#define LIMIT_MODULE_VOLUME_MAX_DIGITS 3
+#define LIMIT_MODULE_VOLUME_MIN 10
+#define LIMIT_MODULE_VOLUME_MAX 100
+
 /* A spoken value of 0 cancels these commands (spec: bed / back / volume). */
 #define ZERO_CANCELS_BED 1
 #define ZERO_CANCELS_BACK 1
 #define ZERO_CANCELS_VOLUME 1
+#define ZERO_CANCELS_MODULE_VOLUME 1
+/* Where the spoken module volume is kept */
+#define VOLUME_NVS_NAMESPACE "settings"
+#define VOLUME_NVS_KEY "volume"
 
 /* =========================================================================
  *  4. TV / IR TIMING
@@ -172,7 +182,8 @@
 #define SEN0539_FORCE_SLEEP_HOLD_MS 1500
 
 /* Volume of the module's own speaker, in % (set at boot and after a
- * reconnect; -1 = leave unchanged). Converted to the module's level range
+ * reconnect; -1 = leave unchanged). "Set module volume" overrides this and
+ * AUDIO_VOLUME_PERCENT; the spoken value is kept in NVS. Converted to the module's level range
  * SEN0539_VOLUME_LEVEL_MIN..MAX (DFRobot library: 1..7), so 50 % -> 4. */
 #define SEN0539_VOLUME_PERCENT 20
 #define SEN0539_VOLUME_LEVEL_MIN 1
@@ -213,6 +224,8 @@
 #define SEN_ID_VOLUME_DOWN_BY 16 /* 12. "Decrease volume by" <number> */
 #define SEN_ID_PROGRAM_REMOTE 17 /* 13. "Remote programming"          */
 #define SEN_ID_SAVE_LOGS 18      /* 14. "Save logs" (section 12)      */
+#define SEN_ID_HELP 19           /* 15. "Help!" - stops everything     */
+#define SEN_ID_SET_MODULE_VOLUME 20 /* 16. "Set module volume" <percent> */
 
 /* Built-in digit commands "zero" .. "nine": 10 consecutive IDs starting here
  * (this module reports them as 52..61). */
@@ -221,7 +234,8 @@
 /* =========================================================================
  *  8. AUDIO PROMPTS  (DFPlayer Mini)
  * ========================================================================= */
-/* Volume of prompts, 0..100 % of the DFPlayer's range (0..30) */
+/* Volume of prompts, 0..100 % of the DFPlayer's range (0..30); replaced by
+ * the value of "Set module volume" once that has been used. */
 #define AUDIO_VOLUME_PERCENT 20
 
 /* After power-up / reset the player needs 1.5 - 3 s to read its card. */
@@ -256,6 +270,8 @@
 #define PROMPT_SAVING_LOGS "0008_saving_logs"
 #define PROMPT_LOGS_SAVED "0009_logs_saved"
 #define PROMPT_LOGS_SAVE_ERROR "0010_logs_save_error"
+/* "Help!": everything stopped */
+#define PROMPT_ALL_STOPPED "0026_all_stopped"
 
 /* Wizard prompts, in wizard order: Power, CH+, CH-, 0..9, VOL+, VOL- */
 #define PROMPT_IR_BUTTONS {    \

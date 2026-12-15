@@ -32,6 +32,10 @@ esp_err_t sen0539_set_mute(bool mute);
 /* Module speaker volume, in the module's own levels (see app_config.h). */
 esp_err_t sen0539_set_volume(uint8_t level);
 
+/* Volume in % of SEN0539_VOLUME_LEVEL_MIN..MAX; kept for reconnects.
+ * Applied at once if the module is online. */
+esp_err_t sen0539_set_volume_percent(int percent);
+
 /* Reads a register to verify the I2C link; logs the result. */
 esp_err_t sen0539_check(void);
 
