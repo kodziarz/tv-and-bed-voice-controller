@@ -212,6 +212,7 @@
 #define SEN_ID_VOLUME_UP_BY 15   /* 11. "Increase volume by" <number> */
 #define SEN_ID_VOLUME_DOWN_BY 16 /* 12. "Decrease volume by" <number> */
 #define SEN_ID_PROGRAM_REMOTE 17 /* 13. "Remote programming"          */
+#define SEN_ID_SAVE_LOGS 18      /* 14. "Save logs" (section 12)      */
 
 /* Built-in digit commands "zero" .. "nine": 10 consecutive IDs starting here
  * (this module reports them as 52..61). */
@@ -251,6 +252,10 @@
 #define PROMPT_PROGRAMMING_DONE "0006_programming_done"
 /* Played instead of "Executing" if a needed IR code has not been learned yet */
 #define PROMPT_NOT_PROGRAMMED "0007_not_programmed"
+/* "Save logs" (section 12): at once, then when the logs are on the flash */
+#define PROMPT_SAVING_LOGS "0008_saving_logs"
+#define PROMPT_LOGS_SAVED "0009_logs_saved"
+#define PROMPT_LOGS_SAVE_ERROR "0010_logs_save_error"
 
 /* Wizard prompts, in wizard order: Power, CH+, CH-, 0..9, VOL+, VOL- */
 #define PROMPT_IR_BUTTONS {    \
@@ -339,6 +344,25 @@
 #define FAULT_RETRY_MS 60000
 /* ... at most this many times in total. */
 #define FAULT_MAX_ATTEMPTS 3
+
+/* =========================================================================
+ * 12. LOG SAVING  (voice command "Save logs")
+ * =========================================================================
+ * The latest console lines are kept in RAM. "Save logs" writes them to the
+ * "logs" flash partition (partitions.csv), together with the lines logged
+ * during the next LOG_SAVE_AFTER_MS. Each save is one file ("batch"), see
+ * logstore.h for the format. */
+#define LOG_RAM_LINES 200
+#define LOG_SAVE_AFTER_MS 5000
+/* Room for lines logged while a save is in progress (at most this many of
+ * them are saved). RAM used: (LOG_RAM_LINES + this) * (LOG_LINE_MAX + 4). */
+#define LOG_SAVE_EXTRA_LINES 100
+/* Longer lines are cut. */
+#define LOG_LINE_MAX 192
+/* At most this many batches are kept; the oldest are deleted first (also
+ * when the partition is full). */
+#define LOG_FLASH_MAX_BATCHES 50
+#define LOG_PARTITION_LABEL "logs"
 
 /* After the 15th button: 0 = go to sleep, 1 = stay in LISTENING_COMMAND */
 #define WIZARD_DONE_STAY_LISTENING 0

@@ -12,6 +12,8 @@
 #include "esp_log.h"
 #include "fault.h"
 #include "ir.h"
+#include "logbuf.h"
+#include "logstore.h"
 #include "nvs_flash.h"
 #include "selftest.h"
 #include "sen0539.h"
@@ -25,6 +27,7 @@ void app_main(void)
 {
     /* Solenoid gates low before anything else (GPIO14 toggles at boot). */
     bed_outputs_safe();
+    logbuf_init();                /* from here on, log lines can be saved */
 
     ESP_LOGI(TAG, "======== TV & bed voice controller starting ========");
 
@@ -36,6 +39,9 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+
+    /* --- Saved logs (flash) --- */
+    bool logs_ok = logstore_init();
 
     /* --- Solenoid MOSFETs --- */
     bed_init();
@@ -141,6 +147,11 @@ void app_main(void)
         ESP_LOGI(TAG, "Push button (GPIO%d)              : OK (released)", PIN_BUTTON);
     } else {
         ESP_LOGW(TAG, "Push button (GPIO%d)              : PRESSED AT BOOT - stuck or shorted?", PIN_BUTTON);
+    }
+    if (logs_ok) {
+        ESP_LOGI(TAG, "Log storage (flash)              : OK - say \"Save logs\"");
+    } else {
+        ESP_LOGE(TAG, "Log storage (flash)              : NOT AVAILABLE (see logstore lines above)");
     }
     ESP_LOGI(TAG, "==================================================");
     ESP_LOGI(TAG, "hold the button %d s for the full self-test (announced on the speaker)",

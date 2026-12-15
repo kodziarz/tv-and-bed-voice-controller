@@ -38,6 +38,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "ir.h"
+#include "logstore.h"
 #include "selftest.h"
 #include "sen0539.h"
 #include "tv_actions.h"
@@ -76,13 +77,16 @@ typedef enum {
     CMD_CONFIRM,
     CMD_CANCEL,
     CMD_PROGRAM_REMOTE,
+    CMD_SAVE_LOGS,
 } cmd_t;
 
 static const char *const k_cmd_names[] = {
     "?", "<wake word>", "<digit>", "Turn on TV", "Channel up", "Channel down",
     "Bed up", "Bed down", "Back up", "Back down", "Change channel to",
     "Increase volume by", "Decrease volume by", "Confirm", "Cancel", "Remote programming",
+    "Save logs",
 };
+_Static_assert(sizeof(k_cmd_names) / sizeof(k_cmd_names[0]) == CMD_SAVE_LOGS + 1, "k_cmd_names");
 
 typedef struct {
     const char *name;
@@ -272,6 +276,7 @@ static cmd_t classify(uint8_t id, uint8_t *digit)
     case SEN_ID_CONFIRM:          return CMD_CONFIRM;
     case SEN_ID_CANCEL:           return CMD_CANCEL;
     case SEN_ID_PROGRAM_REMOTE:   return CMD_PROGRAM_REMOTE;
+    case SEN_ID_SAVE_LOGS:        return CMD_SAVE_LOGS;
     default:                      return CMD_NONE;
     }
 }
@@ -354,6 +359,25 @@ static void execute_immediate(cmd_t c)
     ESP_LOGI(TAG, "EXECUTE \"%s\" -> IR %s", k_cmd_names[c], ir_button_name(btn));
     say(PROMPT_EXECUTING);
     act("send IR %s%s", ir_button_name(btn), tv_send_button(btn) ? "" : " (queue full - DROPPED)");
+    log_context();
+}
+
+/* "Save logs": answer at once; "Logs saved" / error follows when written. */
+static void execute_save_logs(void)
+{
+    if (logstore_save_start()) {
+        ESP_LOGI(TAG, "EXECUTE \"Save logs\" -> saving the latest %d lines + the next %d ms", LOG_RAM_LINES,
+                 LOG_SAVE_AFTER_MS);
+        say(PROMPT_SAVING_LOGS);
+        act("log save started (%d lines + next %d ms)", LOG_RAM_LINES, LOG_SAVE_AFTER_MS);
+    } else if (logstore_busy()) {
+        ESP_LOGI(TAG, "\"Save logs\": a save is already in progress");
+        say(PROMPT_SAVING_LOGS);
+        act("save already in progress");
+    } else {
+        say(PROMPT_LOGS_SAVE_ERROR);
+        act("log save NOT possible (see logstore)");
+    }
     log_context();
 }
 
@@ -596,6 +620,8 @@ static void handle_voice_inner(uint8_t id)
             start_compound(c);
         } else if (c == CMD_PROGRAM_REMOTE) {
             wizard_start();
+        } else if (c == CMD_SAVE_LOGS) {
+            execute_save_logs();
         } else {
             used = false;
         }
@@ -792,6 +818,19 @@ static void stall_check_cb(void *arg)
     }
 }
 
+/* Announce the end of a log save (not in the middle of a dialog). */
+static void handle_log_save(void)
+{
+    if (s.state != ST_ASLEEP && s.state != ST_LISTENING_COMMAND) {
+        return;
+    }
+    logstore_result_t r = logstore_take_result();
+    if (r != LOGSTORE_NONE) {
+        ESP_LOGI(TAG, "log save %s", r == LOGSTORE_SAVED ? "finished" : "FAILED");
+        say(r == LOGSTORE_SAVED ? PROMPT_LOGS_SAVED : PROMPT_LOGS_SAVE_ERROR);
+    }
+}
+
 /* Announce a failed peripheral once no dialog is in progress. */
 static void handle_faults(void)
 {
@@ -819,6 +858,7 @@ static void sm_task(void *arg)
             handle_voice(id);
         }
         handle_timeouts();
+        handle_log_save();
         handle_faults();
 
 #if STATUS_LOG_INTERVAL_MS > 0

@@ -111,6 +111,34 @@ with - see the console), and the MOSFETs / solenoids (not detectable). The
 infrared path is only tested at boot and in the self-test, so an LED that
 breaks later is noticed at the next of these.
 
+## Saving logs ("Save logs")
+
+The latest 200 console lines are kept in RAM. Wake the module and say
+**"Save logs"** (14th learned command, `SEN_ID_SAVE_LOGS 18`): it answers
+"saving logs" at once, keeps collecting for 5 more seconds, writes everything
+to the `logs` flash partition and then says "logs saved" (or "logs saving
+error"). Settings: `app_config.h`, section 12.
+
+Each save is one file ("batch") in the SPIFFS partition `logs` (1 MB):
+
+```
+/00012_20261215-140322.log      batch 12, saved 2026-12-15 14:03:22
+/00013_boot00042-t000355.log    batch 13, clock not set: boot 42, 355 s after boot
+```
+
+The number grows with every batch, so any number of batches can share one
+date; the oldest are deleted when there are 50 or the partition is 3/4 full.
+A file is plain text: `#` header lines (batch, date, boot number, uptime of
+the command, line counts), then the log lines; a `# ---- "save logs"
+command ----` line marks where the command was heard.
+
+The ESP32 has no battery-backed clock: until something sets the time
+(`logstore_set_time()`, e.g. from a phone connected to the future WiFi
+access point), batches are named by boot number and uptime.
+
+The partition table changed: flash with `idf.py flash` (it writes the new
+table; the stored IR codes in NVS stay).
+
 ## Console diagnostics
 
 At boot every peripheral is initialised and a **PERIPHERAL CHECK** summary is
