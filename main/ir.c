@@ -11,6 +11,7 @@
 #include "driver/rmt_rx.h"
 #include "driver/rmt_tx.h"
 #include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -70,7 +71,9 @@ static const rmt_receive_config_t k_rx_cfg = {
 
 /* ------------------------------------------------------------------ RX -- */
 
-static bool rx_done_cb(rmt_channel_handle_t ch, const rmt_rx_done_event_data_t *ev, void *ctx)
+/* In IRAM: with CONFIG_RMT_RX_ISR_CACHE_SAFE it may run while the flash is busy
+ * (saving logs). Uses only RAM data and an IRAM FreeRTOS call. */
+static bool IRAM_ATTR rx_done_cb(rmt_channel_handle_t ch, const rmt_rx_done_event_data_t *ev, void *ctx)
 {
     BaseType_t woken = pdFALSE;
     size_t n = ev->num_symbols;

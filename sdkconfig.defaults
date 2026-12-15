@@ -7,5 +7,7 @@ CONFIG_FREERTOS_HZ=1000
 # the main branch, which needs long file names on its SD card
 CONFIG_FATFS_LFN_HEAP=y
 # IR codes longer than one RMT memory block must not stall while saved logs
-# are written to flash (cache disabled)
+# are written to flash (cache disabled). TX and RX share one interrupt on the
+# ESP32, so both must be set the same way, or the TX channel cannot be created.
 CONFIG_RMT_TX_ISR_CACHE_SAFE=y
+CONFIG_RMT_RX_ISR_CACHE_SAFE=y
